@@ -1,0 +1,25 @@
+# macOS
+.DS_Store
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+build_tools/
+
+# Generated media and verification output
+成品/
+Live图成品/
+verification/
+
+# Local configuration and logs
+.env
+.env.*
+*.log
