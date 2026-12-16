@@ -11,12 +11,14 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from livephoto.core.models import OUTPUT_TARGETS, TARGET_ORDER, ConversionOptions
+from livephoto.core.macos_photos import validate_live_photo_pair
 from livephoto.core.pipeline import Converter
 from livephoto.core.probe import probe_video
 from livephoto.core.tools import Toolchain
@@ -262,3 +264,22 @@ def test_verify_bundle_rejects_wrong_cover_time(tools: Toolchain, tmp_path: Path
 
     with pytest.raises(ValueError, match="封面时刻"):
         verify_bundle(bundle.directory)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="使用 Apple PHLivePhoto 校验")
+def test_apple_pair_is_valid_to_apple_livephoto_parser(
+    tools: Toolchain, tmp_path: Path
+):
+    source = encode_source(tools, tmp_path / "silent.mp4")
+    bundle = convert(
+        tools,
+        source,
+        tmp_path / "out",
+        targets=frozenset({"iphone"}),
+    )
+
+    size = validate_live_photo_pair(
+        bundle.by_role("iphone_photo"), bundle.by_role("iphone_video")
+    )
+
+    assert size == "160x120"

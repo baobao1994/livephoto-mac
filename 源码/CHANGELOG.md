@@ -4,6 +4,10 @@
 
 ## 未发布
 
+### 新增
+
+- macOS 上选择 iPhone 目标时，除把 JPG + MOV 导出到目标文件夹外，还会默认把同名 JPG + MOV 作为一张 Live Photo 写入系统“照片”资料库；使用 PhotoKit add-only 权限，不启动 Photos.app；首次需系统授权一次。CLI 可用 `--no-import-photos` 关闭，GUI 提供默认勾选的复选框。
+
 ### 修复
 
 - 成品校验器不再把本身无音轨的视频误判为“缺少 AAC 音频”。
@@ -26,6 +30,8 @@
 ### 测试
 
 - 新增真实 FFmpeg 端到端测试：四平台输出、静音/有声、1 秒和 5 秒边界、片段末尾封面、非方形像素、篡改文件与错误封面参数。
+- 新增 macOS PhotoKit 导入组件的调用、授权失败、非法配对和 CLI/GUI 自动导入测试。
+- 修复 JPEG MakerNote 位置与类型，使 Apple PhotoKit 能识别 Live Photo；成品校验器新增 Apple PHLivePhoto 校验。
 
 ## 0.3.0 - 2026-07-18
 

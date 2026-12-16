@@ -33,6 +33,9 @@ video-to-live-photo-gui = "livephoto.app:main"
 [tool.setuptools.packages.find]
 include = ["livephoto*"]
 
+[tool.setuptools.package-data]
+livephoto = ["macos/*", "macos/_CodeSignature/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

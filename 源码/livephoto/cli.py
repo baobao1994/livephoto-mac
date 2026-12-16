@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from .core.models import OUTPUT_TARGETS, TARGET_ORDER, ConversionOptions
+from .core.macos_photos import import_live_photo
 from .core.pipeline import Converter
 from .core.tools import Toolchain
 
@@ -30,6 +31,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="输出目标，可重复使用；默认生成全部",
     )
     convert.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    convert.add_argument(
+        "--import-photos",
+        action="store_true",
+        help="生成后自动导入 Mac「照片」（默认开启；兼容旧命令行，显式指定无效）",
+    )
+    convert.add_argument(
+        "--no-import-photos",
+        action="store_true",
+        help="生成后不自动导入 Mac「照片」（仅 macOS + iPhone 目标有效）",
+    )
     return parser
 
 
@@ -58,6 +69,25 @@ def main(argv: list[str] | None = None) -> int:
             "output_directory": str(bundle.directory),
             "manifest": str(bundle.manifest),
         }
+        import_result: dict[str, object] | None = None
+        if (
+            not args.no_import_photos
+            and sys.platform == "darwin"
+            and "iphone" in options.targets
+        ):
+            photo = bundle.by_role("iphone_photo")
+            video = bundle.by_role("iphone_video")
+            if photo and video and photo.is_file() and video.is_file():
+                try:
+                    identifier = import_live_photo(photo, video)
+                    import_result = {"imported": True, "identifier": identifier}
+                    if not args.json:
+                        print(f"已导入 Mac「照片」：{identifier or bundle.directory.name}")
+                except Exception as exc:
+                    import_result = {"imported": False, "error": str(exc)}
+                    print(f"未导入 Mac「照片」：{exc}", file=sys.stderr)
+        if import_result is not None:
+            result["photos_import"] = import_result
         if args.json:
             print(json.dumps(result, ensure_ascii=False))
         else:

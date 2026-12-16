@@ -16,6 +16,11 @@ from PIL import Image
 
 from livephoto.core.android import inspect_motion_photo
 from livephoto.core.apple import inspect_live_jpeg, inspect_live_mov
+from livephoto.core.macos_photos import (
+    PhotoImportError,
+    photos_import_supported,
+    validate_live_photo_pair,
+)
 from livephoto.core.models import OUTPUT_FPS, frame_safe_cover_time
 from livephoto.core.probe import probe_video
 from livephoto.core.tools import Toolchain, run_capture
@@ -142,6 +147,11 @@ def verify_bundle(directory: Path) -> dict[str, object]:
                 "Apple 封面时刻与转换参数不一致："
                 f"{mov_info.still_time:.3f} != {expected_still:.3f}"
             )
+        if photos_import_supported():
+            try:
+                validate_live_photo_pair(apple_photo, apple_video)
+            except PhotoImportError as exc:
+                raise ValueError(f"Apple Live Photo 校验失败：{exc}") from exc
     if "android" in targets:
         motion_path = bundle_path(directory, records["android_motion_photo"]["name"])
         motion_info = inspect_motion_photo(motion_path)

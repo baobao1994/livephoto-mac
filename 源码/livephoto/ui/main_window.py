@@ -2,6 +2,7 @@
 # Copyright 2026 杨振
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, QUrl, Signal
@@ -29,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import TARGET_ORDER, ClipSegment, ConversionOptions, OutputBundle, VideoInfo
+from ..core.macos_photos import import_live_photo
 from ..core.pipeline import Converter
 from ..core.probe import probe_video
 from ..core.tools import Toolchain
@@ -250,6 +252,13 @@ class MainWindow(QMainWindow):
         target_layout.setColumnStretch(0, 1)
         target_layout.setColumnStretch(1, 1)
         target_card.body.addLayout(target_layout)
+        self.import_photos_check = QCheckBox(
+            "生成后自动导入 Mac「照片」（iPhone Live Photo）"
+        )
+        self.import_photos_check.setObjectName("importPhotos")
+        self.import_photos_check.setChecked(sys.platform == "darwin")
+        self.import_photos_check.setVisible(sys.platform == "darwin")
+        target_card.body.addWidget(self.import_photos_check)
         content.addWidget(target_card)
 
         output_card = StepCard("4", "选择保存位置", "程序会为每个片段新建成品文件夹，不会覆盖原文件。")
@@ -573,6 +582,7 @@ class MainWindow(QMainWindow):
             self.cover_slider,
             self.quality_combo,
             self.mute_check,
+            self.import_photos_check,
             self.output_edit,
             self.browse_output_button,
             self.segment_list,
@@ -662,12 +672,29 @@ class MainWindow(QMainWindow):
         self.status_label.setText("转换完成")
         for index, bundle in enumerate(bundles, start=1):
             self.log_edit.append(f"✓ 片段 {index} 已保存到：{bundle.directory}")
+        import_notes: list[str] = []
+        if self.import_photos_check.isChecked():
+            for bundle in bundles:
+                photo = bundle.by_role("iphone_photo")
+                video = bundle.by_role("iphone_video")
+                if not photo or not video or not photo.is_file() or not video.is_file():
+                    continue
+                try:
+                    import_live_photo(photo, video)
+                    self.log_edit.append(f"✓ 已导入 Mac「照片」：{bundle.directory.name}")
+                    import_notes.append(f"已导入 Mac「照片」：{bundle.directory.name}")
+                except Exception as exc:
+                    self.log_edit.append(f"✗ 未导入 Mac「照片」：{exc}")
+                    import_notes.append(f"未导入：{exc}")
         self.set_busy(False)
         self.open_folder_button.setEnabled(True)
+        message = f"已生成 {len(bundles)} 个独立片段。\n可点击“打开成品文件夹”查看。"
+        if import_notes:
+            message += "\n\n" + "\n".join(import_notes)
         QMessageBox.information(
             self,
             "转换完成",
-            f"已生成 {len(bundles)} 个独立片段。\n可点击“打开成品文件夹”查看。",
+            message,
         )
 
     def _on_failed(self, message: str) -> None:

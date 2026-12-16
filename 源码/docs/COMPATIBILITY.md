@@ -24,6 +24,8 @@ Apple Live Photo、Android Motion Photo、vivo/iQOO OriginOS 动态照片和 Win
 
 MOV 包含 content identifier 与 still-image-time 元数据轨，JPEG MakerNote 中包含相同的资产标识。文件结构正确并不代表任意传输工具都能按配对资源导入。
 
+macOS 副本在选 iPhone 目标时，除了把 JPG + MOV 导出到目标文件夹，默认还会通过系统 PhotoKit 把它们自动作为一张 Live Photo 导入 Mac“照片”资料库，无需打开 Photos.app；首次会请求一次“照片”资料库写入授权。不想自动导入可在 GUI 取消对应复选框，或给 CLI 加 `--no-import-photos`。导入后在「照片」里选择这张 LIVE 图隔空投送，或用 iCloud 照片同步到 iPhone。直接隔空投送两个原始文件只会得到两个文件。
+
 ## 标准 Android / Google Photos
 
 使用以 MP.jpg 结尾的单文件：

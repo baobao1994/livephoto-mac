@@ -6,7 +6,7 @@ import struct
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PIL import ExifTags, Image
 
 from livephoto.core.apple import (
     apple_maker_note,
@@ -23,6 +23,29 @@ ASSET_ID = "12345678-1234-1234-1234-123456789ABC"
 
 def box(kind: bytes, payload: bytes) -> bytes:
     return struct.pack(">I4s", len(payload) + 8, kind) + payload
+
+
+def maker_note_exif_type(path: Path) -> int:
+    data = path.read_bytes()
+    tiff = data.index(b"Exif\x00\x00") + 6
+    byteorder = "little" if data[tiff : tiff + 2] == b"II" else "big"
+    ifd0 = tiff + int.from_bytes(data[tiff + 4 : tiff + 8], byteorder)
+    ifd = ifd0
+    while True:
+        count = int.from_bytes(data[ifd : ifd + 2], byteorder)
+        exif_ifd = None
+        for index in range(count):
+            entry = ifd + 2 + index * 12
+            tag = int.from_bytes(data[entry : entry + 2], byteorder)
+            if tag == 0x8769:
+                exif_ifd = tiff + int.from_bytes(
+                    data[entry + 8 : entry + 12], byteorder
+                )
+            if tag == 0x927C:
+                return int.from_bytes(data[entry + 2 : entry + 4], byteorder)
+        if exif_ifd is None:
+            raise AssertionError("MakerNote 不在 EXIF IFD 中")
+        ifd = exif_ifd
 
 
 def minimal_source_mov() -> tuple[bytes, bytes]:
@@ -75,6 +98,33 @@ def test_write_live_jpeg_is_readable_and_reports_identifier(tmp_path: Path):
         assert image.getexif()[0x010F] == "Apple"
         assert image.getexif()[0x0110] == "Video to Live Photo"
     assert inspect_live_jpeg(output) == ASSET_ID
+
+
+def test_write_live_jpeg_uses_declared_exif_ifd_and_undefined_makernote(
+    tmp_path: Path,
+):
+    source = tmp_path / "cover-source.jpg"
+    Image.new("RGB", (40, 24), (240, 80, 40)).save(source, quality=90)
+    output = tmp_path / "IMG_0001.jpg"
+
+    write_live_jpeg(source, output, ASSET_ID)
+
+    with Image.open(output) as image:
+        assert 0x927C in image.getexif().get_ifd(ExifTags.IFD.Exif)
+    assert maker_note_exif_type(output) == 7
+
+
+def test_inspect_live_jpeg_rejects_makernote_outside_exif_ifd(tmp_path: Path):
+    source = tmp_path / "cover-source.jpg"
+    Image.new("RGB", (40, 24), (240, 80, 40)).save(source, quality=90)
+    output = tmp_path / "legacy.jpg"
+    exif = Image.Exif()
+    exif[0x927C] = apple_maker_note(ASSET_ID)
+    with Image.open(source) as image:
+        image.save(output, format="JPEG", quality=95, exif=exif)
+
+    with pytest.raises(ValueError, match="EXIF IFD"):
+        inspect_live_jpeg(output)
 
 
 def test_write_live_mov_adds_identifier_and_timed_metadata(tmp_path: Path):

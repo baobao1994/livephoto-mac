@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ prepare_qt_runtime()
 from PySide6.QtCore import QEventLoop, QTimer, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 
-from livephoto.core.models import OutputBundle, VideoInfo
+from livephoto.core.models import OutputBundle, OutputFile, VideoInfo
 from livephoto.ui.main_window import MainWindow
 from livephoto.ui.theme import APP_STYLE
 from livephoto.ui.worker import ConversionWorker
@@ -355,3 +356,48 @@ def test_batch_conversion_worker_cancel_stops_remaining_segments(tmp_path: Path)
 
     assert calls == [options[0]]
     assert failed == ["用户取消了转换"]
+
+
+def test_import_photos_checkbox_defaults_to_platform(app):
+    window = MainWindow()
+    assert window.import_photos_check.isChecked() is (sys.platform == "darwin")
+    window.close()
+
+
+def test_completed_conversion_imports_iphone_pair_into_photos(
+    app, monkeypatch, tmp_path: Path
+):
+    photo = tmp_path / "clip.jpg"
+    video = tmp_path / "clip.mov"
+    photo.write_bytes(b"jpeg")
+    video.write_bytes(b"mov")
+    bundle = OutputBundle(
+        tmp_path,
+        (
+            OutputFile("iphone_photo", photo),
+            OutputFile("iphone_video", video),
+        ),
+        tmp_path / "manifest.json",
+        tmp_path / "使用说明.txt",
+    )
+    imported = []
+    messages = []
+    monkeypatch.setattr(
+        "livephoto.ui.main_window.import_live_photo",
+        lambda photo_path, video_path: imported.append((photo_path, video_path))
+        or "photos-asset-1",
+    )
+    monkeypatch.setattr(
+        "livephoto.ui.main_window.QMessageBox.information",
+        lambda *_args, **_kwargs: messages.append("shown"),
+    )
+    window = MainWindow()
+    window.import_photos_check.setChecked(True)
+    window.output_edit.setText(str(tmp_path))
+
+    window._on_completed((bundle,))
+
+    assert imported == [(photo, video)]
+    assert "已导入 Mac「照片」" in window.log_edit.toPlainText()
+    assert messages == ["shown"]
+    window.close()

@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image
+from PIL import ExifTags, Image
 
 from .iso_bmff import Atom, atom, child_atoms, first_child, parse_atoms, patch_chunk_offsets
 
@@ -50,6 +50,111 @@ def apple_maker_note(asset_id: str) -> bytes:
     )
 
 
+def _patch_maker_note_type(data: bytes) -> bytes:
+    """Pillow writes MakerNote as BYTE; Apple expects UNDEFINED (type 7)."""
+    buffer = bytearray(data)
+    position = 2
+    while position + 4 <= len(buffer):
+        if buffer[position] != 0xFF:
+            break
+        marker = buffer[position + 1]
+        if marker in (0xD8, 0xD9):
+            position += 2
+            continue
+        if marker == 0xDA:
+            break
+        length = int.from_bytes(buffer[position + 2 : position + 4], "big")
+        if length < 2:
+            break
+        segment_end = position + 2 + length
+        if segment_end > len(buffer):
+            break
+        offset = position + 4
+        if marker == 0xE1 and buffer[offset : offset + 6] == b"Exif\x00\x00":
+            tiff = offset + 6
+            byteorder = "little" if buffer[tiff : tiff + 2] == b"II" else "big"
+            if buffer[tiff : tiff + 4] not in (b"II*\x00", b"MM\x00*"):
+                break
+            ifd0 = tiff + int.from_bytes(
+                buffer[tiff + 4 : tiff + 8], byteorder
+            )
+            visited: set[int] = set()
+
+            def patch_ifd(ifd_offset: int) -> int | None:
+                if ifd_offset in visited:
+                    return None
+                visited.add(ifd_offset)
+                count = int.from_bytes(buffer[ifd_offset : ifd_offset + 2], byteorder)
+                if ifd_offset + 2 + count * 12 > segment_end:
+                    return None
+                exif_ifd = None
+                for index in range(count):
+                    entry = ifd_offset + 2 + index * 12
+                    tag = int.from_bytes(buffer[entry : entry + 2], byteorder)
+                    if tag == 0x8769:
+                        exif_ifd = tiff + int.from_bytes(
+                            buffer[entry + 8 : entry + 12], byteorder
+                        )
+                    elif tag == 0x927C:
+                        buffer[entry + 2 : entry + 4] = (7).to_bytes(
+                            2, byteorder
+                        )
+                return exif_ifd
+
+            exif_ifd = patch_ifd(ifd0)
+            if exif_ifd is not None:
+                patch_ifd(exif_ifd)
+            return bytes(buffer)
+        position = segment_end
+    raise ValueError("JPEG 中缺少可修正的 EXIF MakerNote")
+
+
+def _jpeg_exif_makernote_type(data: bytes) -> int | None:
+    """Return the MakerNote IFD entry type, only when it lives in the Exif IFD."""
+    position = 2
+    while position + 4 <= len(data):
+        if data[position] != 0xFF:
+            return None
+        marker = data[position + 1]
+        if marker in (0xD8, 0xD9):
+            position += 2
+            continue
+        if marker == 0xDA:
+            return None
+        length = int.from_bytes(data[position + 2 : position + 4], "big")
+        if length < 2:
+            return None
+        segment_end = position + 2 + length
+        if segment_end > len(data):
+            return None
+        offset = position + 4
+        if marker == 0xE1 and data[offset : offset + 6] == b"Exif\x00\x00":
+            tiff = offset + 6
+            byteorder = "little" if data[tiff : tiff + 2] == b"II" else "big"
+            if data[tiff : tiff + 4] not in (b"II*\x00", b"MM\x00*"):
+                return None
+            ifd0 = tiff + int.from_bytes(data[tiff + 4 : tiff + 8], byteorder)
+            ifd0_count = int.from_bytes(data[ifd0 : ifd0 + 2], byteorder)
+            exif_ifd = None
+            for index in range(ifd0_count):
+                entry = ifd0 + 2 + index * 12
+                if int.from_bytes(data[entry : entry + 2], byteorder) == 0x8769:
+                    exif_ifd = tiff + int.from_bytes(
+                        data[entry + 8 : entry + 12], byteorder
+                    )
+                    break
+            if exif_ifd is None:
+                return None
+            count = int.from_bytes(data[exif_ifd : exif_ifd + 2], byteorder)
+            for index in range(count):
+                entry = exif_ifd + 2 + index * 12
+                if int.from_bytes(data[entry : entry + 2], byteorder) == 0x927C:
+                    return int.from_bytes(data[entry + 2 : entry + 4], byteorder)
+            return None
+        position = segment_end
+    return None
+
+
 def write_live_jpeg(source: Path, output: Path, asset_id: str) -> None:
     note = apple_maker_note(asset_id)
     with Image.open(source) as original:
@@ -57,7 +162,9 @@ def write_live_jpeg(source: Path, output: Path, asset_id: str) -> None:
         exif = original.getexif()
         exif[0x010F] = "Apple"
         exif[0x0110] = "Video to Live Photo"
-        exif[0x927C] = note
+        exif.pop(0x927C, None)
+        exif_ifd = exif.get_ifd(ExifTags.IFD.Exif)
+        exif_ifd[0x927C] = note
         save_args: dict[str, object] = {
             "format": "JPEG",
             "quality": 95,
@@ -67,11 +174,15 @@ def write_live_jpeg(source: Path, output: Path, asset_id: str) -> None:
         if original.info.get("icc_profile"):
             save_args["icc_profile"] = original.info["icc_profile"]
         image.save(output, **save_args)
+    output.write_bytes(_patch_maker_note_type(output.read_bytes()))
 
 
 def inspect_live_jpeg(path: Path) -> str:
     with Image.open(path) as image:
-        note = image.getexif().get(0x927C)
+        exif = image.getexif()
+        note = exif.get_ifd(ExifTags.IFD.Exif).get(0x927C)
+    if _jpeg_exif_makernote_type(path.read_bytes()) != 7:
+        raise ValueError("Apple MakerNote 必须位于 EXIF IFD 且类型为 UNDEFINED")
     if not isinstance(note, bytes) or not note.startswith(b"Apple iOS\x00\x00\x01MM"):
         raise ValueError("JPEG 缺少 Apple MakerNote")
     if len(note) < 69 or note[16:18] != b"\x00\x11" or note[18:20] != b"\x00\x02":
