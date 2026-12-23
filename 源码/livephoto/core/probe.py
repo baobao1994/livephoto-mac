@@ -7,6 +7,7 @@ import re
 from fractions import Fraction
 from pathlib import Path
 
+from .capture import parse_iso6709
 from .models import VideoInfo
 from .tools import Toolchain, run_capture
 
@@ -18,6 +19,47 @@ def _rate(value: str | int | float | None) -> float:
         return float(Fraction(str(value)))
     except (ValueError, ZeroDivisionError):
         return 0.0
+
+
+def _first_tag(*sources: dict, names: tuple[str, ...]) -> str:
+    """按候选名顺序取出第一个非空标签值。"""
+    for source in sources:
+        if not source:
+            continue
+        for name in names:
+            value = source.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
+def _parse_sar(value: object) -> float:
+    """解析 sample_aspect_ratio，取不到就按 1:1 处理。"""
+    if not isinstance(value, str) or ":" not in value:
+        return 1.0
+    numerator, _, denominator = value.partition(":")
+    try:
+        top = float(numerator)
+        bottom = float(denominator)
+    except ValueError:
+        return 1.0
+    if bottom <= 0 or top <= 0:
+        return 1.0
+    return top / bottom
+
+
+def _collect_location(*sources: dict) -> tuple[float, float] | None:
+    """从若干可能的位置里找出第一个可用的坐标。"""
+    for source in sources:
+        if not source:
+            continue
+        for name in ("location", "com.apple.quicktime.location.ISO6709"):
+            value = source.get(name)
+            if isinstance(value, str):
+                parsed = parse_iso6709(value)
+                if parsed is not None:
+                    return parsed
+    return None
 
 
 def parse_ffprobe_json(payload: str) -> VideoInfo:
@@ -39,15 +81,41 @@ def parse_ffprobe_json(payload: str) -> VideoInfo:
     tags = video.get("tags") or {}
     if "rotate" in tags:
         rotation = int(float(tags["rotate"]))
-    for side_data in video.get("side_data_list") or []:
-        if "rotation" in side_data:
-            rotation = int(float(side_data["rotation"]))
+    side_data = video.get("side_data_list") or []
+    for item in side_data:
+        if "rotation" in item:
+            rotation = int(float(item["rotation"]))
     rotation %= 360
     if rotation in {90, 270}:
         width, height = height, width
     fps = _rate(video.get("avg_frame_rate") or video.get("r_frame_rate"))
     has_audio = any(item.get("codec_type") == "audio" for item in streams)
-    return VideoInfo(duration, width, height, fps, has_audio, rotation)
+
+    format_tags = document.get("format", {}).get("tags") or {}
+    creation_time = _first_tag(format_tags, names=("creation_time",))
+    make = _first_tag(
+        format_tags, tags, names=("com.apple.quicktime.make", "make")
+    )
+    model = _first_tag(
+        format_tags, tags, names=("com.apple.quicktime.model", "model")
+    )
+    location = _collect_location(
+        tags, format_tags, *(item for item in side_data if isinstance(item, dict))
+    )
+    sar = _parse_sar(video.get("sample_aspect_ratio"))
+    return VideoInfo(
+        duration,
+        width,
+        height,
+        fps,
+        has_audio,
+        rotation,
+        creation_time or None,
+        location,
+        make,
+        model,
+        sar,
+    )
 
 
 def parse_ffmpeg_banner(text: str) -> VideoInfo:

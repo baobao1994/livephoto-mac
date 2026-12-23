@@ -22,29 +22,27 @@
 8. [FFmpeg 工具发现与视频探测](#8-ffmpeg-工具发现与视频探测)
 9. [视频转码与封面提取](#9-视频转码与封面提取)
 10. [文件命名与输出目录安全](#10-文件命名与输出目录安全)
-11. [Android Motion Photo 原理](#11-android-motion-photo-原理)
-12. [Apple Live Photo 原理](#12-apple-live-photo-原理)
-13. [vivo/iQOO 动态照片原理](#13-vivoiqoo-动态照片原理)
-14. [转换流水线 Converter 详解](#14-转换流水线-converter-详解)
-15. [PySide6 图形界面详解](#15-pyside6-图形界面详解)
-16. [命令行界面 CLI 详解](#16-命令行界面-cli-详解)
-17. [辅助脚本逐个说明](#17-辅助脚本逐个说明)
-18. [测试代码逐个说明](#18-测试代码逐个说明)
-19. [依赖、打包、CI 和仓库配置](#19-依赖打包ci-和仓库配置)
-20. [文档、许可与发布文件](#20-文档许可与发布文件)
-21. [从零理解 Git](#21-从零理解-git)
-22. [Git 安装与首次配置](#22-git-安装与首次配置)
-23. [Git 最重要的四个区域](#23-git-最重要的四个区域)
-24. [日常最常用 Git 命令](#24-日常最常用-git-命令)
-25. [查看历史、比较差异和定位问题](#25-查看历史比较差异和定位问题)
-26. [分支、合并和冲突](#26-分支合并和冲突)
-27. [远程仓库与 GitHub](#27-远程仓库与-github)
-28. [撤销操作：restore、revert 和 reset](#28-撤销操作restorerevert-和-reset)
-29. [标签与 GitHub Release](#29-标签与-github-release)
-30. [本项目推荐的 Git 工作流](#30-本项目推荐的-git-工作流)
-31. [常见错误与排查方法](#31-常见错误与排查方法)
-32. [建议的学习路线和练习](#32-建议的学习路线和练习)
-33. [术语速查表](#33-术语速查表)
+11. [Apple Live Photo 原理](#11-apple-live-photo-原理)
+12. [转换流水线 Converter 详解](#12-转换流水线-converter-详解)
+13. [PySide6 图形界面详解](#13-pyside6-图形界面详解)
+14. [命令行界面 CLI 详解](#14-命令行界面-cli-详解)
+15. [辅助脚本逐个说明](#15-辅助脚本逐个说明)
+16. [测试代码逐个说明](#16-测试代码逐个说明)
+17. [依赖、打包、CI 和仓库配置](#17-依赖打包ci-和仓库配置)
+18. [文档、许可与发布文件](#18-文档许可与发布文件)
+19. [从零理解 Git](#19-从零理解-git)
+20. [Git 安装与首次配置](#20-git-安装与首次配置)
+21. [Git 最重要的四个区域](#21-git-最重要的四个区域)
+22. [日常最常用 Git 命令](#22-日常最常用-git-命令)
+23. [查看历史、比较差异和定位问题](#23-查看历史比较差异和定位问题)
+24. [分支、合并和冲突](#24-分支合并和冲突)
+25. [远程仓库与 GitHub](#25-远程仓库与-github)
+26. [撤销操作：restore、revert 和 reset](#26-撤销操作restorerevert-和-reset)
+27. [标签与 GitHub Release](#27-标签与-github-release)
+28. [本项目推荐的 Git 工作流](#28-本项目推荐的-git-工作流)
+29. [常见错误与排查方法](#29-常见错误与排查方法)
+30. [建议的学习路线和练习](#30-建议的学习路线和练习)
+31. [术语速查表](#31-术语速查表)
 
 ---
 
@@ -84,26 +82,21 @@
 - 截取多长时间；
 - 哪一帧作为封面；
 - 添加多少个独立片段；
-- 生成 iPhone、Android、vivo/iQOO、Windows 中的哪些目标；
+- 静图用 JPEG 还是 HEIC；
 - 是否保留声音；
 - 使用快速、均衡还是高画质。
 
-程序随后只生成用户选中的一类或多类结果，每个片段对应一个独立成品目录：
+程序随后生成 Apple 实况照片，每个片段对应一个独立成品目录：
 
-| 平台 | 结果 | 核心特点 |
+| 文件 | 结果 | 核心特点 |
 |---|---|---|
-| iPhone/iPad | 同名 JPEG + MOV | 两个文件使用同一个 Apple 资产 UUID 配对 |
-| 标准 Android | 一个以 MP.jpg 结尾的 JPEG | JPEG 后面附加 MP4，并在 XMP 中声明视频长度 |
-| vivo/iQOO | 同名 IMG_*.jpg + IMG_*.mp4 | 两个文件写入相同的 28 位配对 ID 和 vivo 私有元数据 |
-| Windows | 普通 JPEG + H.264/AAC MP4 | 不依赖厂商私有协议，常见查看器都能使用 |
+| 同名 JPEG（或 HEIC）+ MOV | Apple 实况照片 | 两个文件使用同一个 Apple 资产 UUID 配对 |
+| `<名字>.pvt/` | Apple 配对资产包 | 整个文件夹传给 iPhone 即可自动组装成实况照片 |
+| `<名字>_长曝光.jpg` | 可选的长曝光照片 | 整段视频的光影累积成一张 |
 
-为什么不能只生成一个“万能 Live 图”？
-
-因为 Live Photo、Motion Photo、OriginOS 动态照片并不是同一个公开标准。它们的容器、元数据和识别方式不同。项目采用的设计是：
-
-> 先把媒体内容标准化，再为每个平台制作它能识别的包装。
-
-这也是项目名称中“兼容包”的真正含义。
+本项目只做 Apple 生态。Android Motion Photo、vivo/iQOO OriginOS 这些格式虽然机制不同，
+但它们不是“多写几行代码就能兼容”的——每套格式都有自己的容器、元数据和识别规则，
+同时维护多套会让每一套都做不精。所以选择了只把 Apple 这一套做到原生级别。
 
 ---
 
@@ -134,8 +127,8 @@ H.264 和 AAC 是“编码格式”。可以把容器理解成 ZIP 文件，把�
 - 图片拍摄时间；
 - 相机型号；
 - Apple 配对 UUID；
-- vivo 动态照片 ID；
-- Android 内嵌视频长度。
+- 主照片在片段中的位置；
+- 拍摄时间与 GPS 坐标。
 
 动态照片能否被系统相册识别，关键往往不是画面本身，而是元数据是否正确。
 
@@ -238,13 +231,11 @@ Converter 不直接往最终目录逐个写文件，而是创建 .livephoto-xxxx
 | 进度范围 | 工作 |
 |---|---|
 | 0%～5% | 探测视频、校验参数 |
-| 5%～35% | 生成 Windows MP4 |
-| 35%～60% | 生成 Apple MOV 来源 |
-| 60%～70% | 提取 JPEG 封面 |
-| 70%～82% | Apple 封装 |
-| 82%～88% | Android 封装 |
-| 88%～93% | vivo/iQOO 封装 |
-| 93%～100% | 校验、清单和发布目录 |
+| 5%～50% | 转码生成共用视频 |
+| 50%～65% | 按帧号提取封面（PNG 无损中间态） |
+| 62%～65% | 可选的长曝光照片 |
+| 65%～90% | 写入 Apple 配对元数据（MakerNote + MOV 元数据轨） |
+| 90%～100% | 校验、清单、生成 .pvt 资产包和发布目录 |
 
 report 内部保证进度不会倒退。FFmpeg 的小数进度会映射到对应阶段的百分比区间。
 
@@ -431,58 +422,9 @@ unique_bundle_dir 生成：
 
 如果同名目录存在，就添加 _2、_3，避免覆盖。
 
-vivo_pair_stem 生成 OriginOS 相机常见的 IMG_日期_时间 格式。
+（Apple 配对资源的两个文件必须同名，所以静图和视频共用同一个 stem。）
 
-## 11. Android Motion Photo 原理
-
-相关文件：
-
-- [android.py](../livephoto/core/android.py)
-- [jpeg.py](../livephoto/core/jpeg.py)
-
-### 11.1 文件布局
-
-标准 Motion Photo 可以理解为：
-
-~~~text
-[正常 JPEG 字节][正常 MP4 字节]
-~~~
-
-普通查看器从 JPEG 开头读取，遇到 JPEG 结束标记就停止，因此仍能把文件当静态图片。支持 Motion Photo 的相册还会读取 XMP，知道文件末尾附加了一段 MP4。
-
-### 11.2 XMP 记录什么
-
-build_motion_xmp 写入：
-
-- MotionPhoto=1；
-- MotionPhotoVersion=1；
-- 封面展示时间；
-- MP4 字节长度；
-- Primary 项是 image/jpeg；
-- MotionPhoto 项是 video/mp4。
-
-解析器用“整个文件长度减去声明的视频长度”找到 MP4 开始位置，并检查该位置附近是否出现 ftyp。
-
-### 11.3 jpeg.py
-
-JPEG 由 Marker Segment 组成。_segments 从 SOI 开始遍历，检查每段长度和边界。
-
-insert_xmp：
-
-- 已有标准 XMP 时替换；
-- 否则在 APP0/APP1 附近插入 APP1；
-- 不重新编码 JPEG 画面；
-- 检查 APP1 最大长度。
-
-extract_standard_xmp 反向找出 XMP，供校验器使用。
-
-### 11.4 文件名限制
-
-项目要求 Android 单文件以 MP.jpg 结尾。这是常见相机命名习惯，也帮助用户区分标准 Android 单文件和 vivo 双文件。
-
----
-
-## 12. Apple Live Photo 原理
+## 11. Apple Live Photo 原理
 
 相关文件：
 
@@ -491,7 +433,7 @@ extract_standard_xmp 反向找出 XMP，供校验器使用。
 
 这是项目中二进制结构最复杂的部分。
 
-### 12.1 Apple 配对原则
+### 11.1 Apple 配对原则
 
 完整 Live Photo 至少需要：
 
@@ -502,7 +444,7 @@ extract_standard_xmp 反向找出 XMP，供校验器使用。
 
 只复制 JPG 或只复制 MOV 都不能形成完整配对。
 
-### 12.2 JPEG 侧
+### 11.2 JPEG 侧
 
 write_live_jpeg：
 
@@ -516,7 +458,7 @@ write_live_jpeg：
 
 inspect_live_jpeg 会重新读取 MakerNote，检查 tag、长度和 UUID。
 
-### 12.3 MOV Atom
+### 11.3 MOV Atom
 
 MOV/MP4 属于 ISO Base Media File Format，由嵌套 Atom 组成：
 
@@ -542,7 +484,7 @@ Atom 数据类记录 start、size、type 和 header_size，并提供 end、paylo
 
 parse_atoms 处理普通 32 位长度、扩展 64 位长度以及“延伸到文件末尾”的 size=0，并严格检查越界。
 
-### 12.4 为什么修正 chunk offset
+### 11.4 为什么修正 chunk offset
 
 stco/co64 表记录媒体数据在整个文件中的绝对位置。程序移动 mdat 或插入新数据后，原地址会改变。
 
@@ -550,7 +492,7 @@ patch_chunk_offsets 递归遍历 moov，把每个 stco/co64 条目加上 delta�
 
 如果不修正，播放器会到错误位置读取视频，可能黑屏或提示文件损坏。
 
-### 12.5 still-image-time 元数据轨
+### 11.5 still-image-time 元数据轨
 
 _timed_metadata_track 手工构造：
 
@@ -576,91 +518,29 @@ inspect_live_mov 会重新检查 UUID、视频轨、元数据轨、sample 偏移
 
 ---
 
-## 13. vivo/iQOO 动态照片原理
-
-文件：[vivo.py](../livephoto/core/vivo.py)
-
-### 13.1 配对方式
-
-OriginOS 使用同名文件：
-
-~~~text
-IMG_20260718_120000.jpg
-IMG_20260718_120000.mp4
-~~~
-
-两个文件必须包含相同的 28 位 live_photo_id。
-
-### 13.2 ID 构成
-
-generate_live_photo_id 生成：
-
-~~~text
-[13 位毫秒时间戳][7 位随机十六进制][8 个 0]
-~~~
-
-使用 secrets.token_hex 避免轻易产生重复 ID。
-
-### 13.3 JPEG 侧
-
-write_vivo_live_photo 先用 Pillow 写入：
-
-- Make=vivo；
-- Model=iQOO Neo8 Pro；
-- 拍摄时间；
-- UserComment=module: live_photo。
-
-随后在 JPEG EOI 结束标记之后追加 vivo 私有 payload。
-
-### 13.4 MP4 侧
-
-MP4 末尾追加 uuid Box，内部包含 vivoMediaExtInfo 和私有 payload。视频 payload 比图片多 imageTime，代表封面帧索引。
-
-cover_frame_index 近似计算“相对封面秒数 × 30 fps”，并限制在最后一帧以内。
-
-### 13.5 私有 payload
-
-~~~text
-vivo
-JSON
-JSON 长度
-cameralbum!
-尾部长度
-28 位配对 ID
-4 个 FF
-固定 Trailer Magic
-~~~
-
-_parse_payload 会检查前缀、JSON 长度、尾部长度、固定魔数、ID、机型、模块、版本和 imageTime。
-
-### 13.6 为什么测试不提交手机原图
-
-原始照片可能含 GPS、时间、设备和个人画面。测试代码构造最小脱敏同形结构，既保留协议特征，又不公开私人样本。
-
----
-
-## 14. 转换流水线 Converter 详解
+## 12. 转换流水线 Converter 详解
 
 文件：[pipeline.py](../livephoto/core/pipeline.py)
 
 Converter 是总导演，负责协调模块而不是重复实现每个平台协议。
 
-### 14.1 依赖注入
+### 12.1 依赖注入
 
-构造函数允许替换 probe_fn、ffmpeg_fn、apple_jpeg_fn、apple_mov_fn、motion_fn、vivo_fn 和 verify_fn。
+构造函数允许替换 probe_fn、ffmpeg_fn、apple_jpeg_fn、apple_mov_fn 和 verify_fn——
+测试用假实现替换真实转换，不必真的调用 FFmpeg。
 
 正式运行使用真实函数，单元测试传 Fake 函数。这叫依赖注入，能让 pipeline 测试不必真的运行 FFmpeg。
 
-### 14.2 convert 阶段
+### 12.2 convert 阶段
 
 1. 探测输入并校验参数；
 2. 创建输出父目录；
 3. 清洗文件名；
 4. 创建最终路径和临时目录；
-5. 生成 Apple UUID 与 vivo ID；
+5. 生成 Apple 资产 UUID；
 6. 转码一个共用 H.264/AAC MP4；
 7. 提取一个共用 JPEG；
-8. 按 targets 选择性封装 Apple、Android、vivo 或复制 Windows 文件；
+8. 写入 Apple 配对元数据：JPEG 的 MakerNote 与 MOV 的元数据轨；
 9. 只反向校验所选目标；
 10. 删除共用临时文件；
 11. 写只包含所选设备章节的使用说明；
@@ -668,11 +548,11 @@ Converter 是总导演，负责协调模块而不是重复实现每个平台协�
 13. 原子发布目录；
 14. 返回按角色组织的 OutputBundle。
 
-### 14.3 异常安全
+### 12.3 异常安全
 
 主体放在 try/except BaseException 中。只要没有成功发布，临时目录就会被删除，然后使用 raise 继续抛出原异常。
 
-### 14.4 manifest
+### 12.4 manifest
 
 schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 可以为空，files 只记录实际生成的角色、名称、大小和哈希。
 
@@ -680,7 +560,7 @@ schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 
 
 ---
 
-## 15. PySide6 图形界面详解
+## 13. PySide6 图形界面详解
 
 相关文件：
 
@@ -690,7 +570,7 @@ schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 
 - [theme.py](../livephoto/ui/theme.py)
 - [qt_compat.py](../livephoto/qt_compat.py)
 
-### 15.1 界面分区
+### 13.1 界面分区
 
 MainWindow 使用卡片式流程：
 
@@ -702,7 +582,7 @@ MainWindow 使用卡片式流程：
 
 QScrollArea 让小屏幕可以滚动。
 
-### 15.2 DropArea
+### 13.2 DropArea
 
 DropArea 继承 QFrame，并声明 file_dropped Signal。
 
@@ -710,15 +590,15 @@ dragEnterEvent 判断拖入内容是否包含本地文件；dropEvent 取得路�
 
 发送者不必了解接收者内部实现，这就是 Signal/Slot 的解耦。
 
-### 15.3 SpinBox 与 Slider 同步
+### 13.3 SpinBox 与 Slider 同步
 
 片段开始和封面都有数值框与滑块。`TimeSpinBox` 用 `MM:SS.cc` 显示六十进制时间，超过一小时显示 `HH:MM:SS.cc`，内部 value 仍是总秒数。程序使用 blockSignals 防止数值框、滑块和片段列表更新时形成循环。
 
-### 15.4 片段列表与设备选择
+### 13.4 片段列表与设备选择
 
 MainWindow 使用 `list[ClipSegment]` 保存各片段。添加片段时默认从当前片段末尾开始；切换列表项前先保存当前控件值；删除后重新编号。四个设备复选框默认都不选，至少选中一项后转换按钮才会启用。
 
-### 15.5 视频探测线程
+### 13.5 视频探测线程
 
 set_input_path：
 
@@ -732,7 +612,7 @@ set_input_path：
 
 MainWindow 保存 worker 和 thread 引用非常重要。局部对象若被垃圾回收，后台工作可能提前消失，这正是早期界面卡在“正在读取视频信息”的根源。
 
-### 15.6 转换线程和取消
+### 13.6 转换线程和取消
 
 BatchConversionWorker 保存 threading.Event，并依次处理每个 ConversionOptions：
 
@@ -743,15 +623,15 @@ BatchConversionWorker 保存 threading.Event，并依次处理每个 ConversionO
 
 Event 是线程安全的状态信号。
 
-### 15.7 busy 状态
+### 13.7 busy 状态
 
 转换中禁用输入、片段列表、设备复选框、滑块、画质和目录选择，只允许取消，避免界面参数与后台实际参数不一致。
 
-### 15.8 qt_compat.py
+### 13.8 qt_compat.py
 
 Conda 可能注入不兼容 ICU DLL。prepare_qt_runtime 在 Windows 预加载系统 ICU。_PRELOADED 保留 DLL 对象引用，防止立即释放。
 
-### 15.9 theme.py
+### 13.9 theme.py
 
 APP_STYLE 是 Qt Style Sheet，类似 CSS：
 
@@ -764,7 +644,7 @@ APP_STYLE 是 Qt Style Sheet，类似 CSS：
 
 ---
 
-## 16. 命令行界面 CLI 详解
+## 14. 命令行界面 CLI 详解
 
 文件：[cli.py](../livephoto/cli.py)
 
@@ -777,7 +657,7 @@ python -m livephoto convert ".\input.mp4" --output ".\output"
 完整用法：
 
 ~~~powershell
-python -m livephoto convert ".\input.mp4" --output ".\output" --start 2.5 --duration 3 --cover 3.8 --quality high --target vivo --target windows
+python -m livephoto convert ".\input.mp4" --output ".\output" --start 2.5 --duration 3 --cover 3.8 --quality high --heic
 ~~~
 
 | 参数 | 必需 | 说明 |
@@ -789,7 +669,7 @@ python -m livephoto convert ".\input.mp4" --output ".\output" --start 2.5 --dura
 | --cover | 否 | 默认片段中点 |
 | --mute | 否 | 移除声音 |
 | --quality | 否 | fast、balanced、high |
-| --target | 否 | iphone、android、vivo、windows；可重复，省略时生成全部 |
+| --heic | 否 | 静图用 HEIC 而不是 JPEG（iPhone 相机原生格式，体积更小） |
 | --json | 否 | 输出机器可读 JSON |
 
 CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
@@ -798,39 +678,39 @@ CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
 
 ---
 
-## 17. 辅助脚本逐个说明
+## 15. 辅助脚本逐个说明
 
-### 17.1 capture_ui.py
+### 15.1 capture_ui.py
 
 [查看文件](../scripts/capture_ui.py)
 
 使用 offscreen 模式在没有真实屏幕时截图。load_capture_font 注册微软雅黑、等线或黑体，避免中文变方框。
 
-### 17.2 make_sample_video.py
+### 15.2 make_sample_video.py
 
 [查看文件](../scripts/make_sample_video.py)
 
 使用 FFmpeg lavfi 生成 1280×720、30 fps 测试画面和 880 Hz 声音。素材完全人工生成，不含隐私。
 
-### 17.3 verify_bundle.py
+### 15.3 verify_bundle.py
 
 [查看文件](../scripts/verify_bundle.py)
 
-独立验收 manifest、哈希、Apple UUID、Android 内嵌视频、vivo ID、JPEG 可读性、H.264/AAC 和时长。
+独立验收 manifest、哈希、Apple 配对 UUID、静图与视频的尺寸一致性、JPEG 可读性、H.264/AAC 和时长。
 
-### 17.4 dump_mov_atoms.py
+### 15.4 dump_mov_atoms.py
 
 [查看文件](../scripts/dump_mov_atoms.py)
 
 只读打印 MOV/MP4 Atom 树，用于研究和排错。
 
-### 17.5 check_markdown_links.py
+### 15.5 check_markdown_links.py
 
 [查看文件](../scripts/check_markdown_links.py)
 
 检查 README 和 docs 的本地相对链接，发现不存在的目标时返回非零退出码。
 
-### 17.6 check_repository.py
+### 15.6 check_repository.py
 
 [查看文件](../scripts/check_repository.py)
 
@@ -838,7 +718,7 @@ CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
 
 ---
 
-## 18. 测试代码逐个说明
+## 16. 测试代码逐个说明
 
 | 文件 | 主要验证内容 |
 |---|---|
@@ -846,9 +726,7 @@ CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
 | test_naming.py | 非法字符、保留名、时间戳 |
 | test_tools.py | FFmpeg 搜索优先级 |
 | test_transcode.py | 媒体探测、命令、进度、取消 |
-| test_android.py | XMP、视频附加、损坏数据 |
 | test_apple.py | MakerNote、MOV 轨道、offset |
-| test_vivo.py | 脱敏结构、ID、EXIF、配对 |
 | test_pipeline.py | 阶段、manifest、失败清理 |
 | test_ui.py | 控件、线程、同步、busy 状态 |
 | test_cli.py | CLI 参数和 JSON |
@@ -869,9 +747,9 @@ tmp_path 提供临时目录；monkeypatch 临时替换函数和环境；parametr
 
 ---
 
-## 19. 依赖、打包、CI 和仓库配置
+## 17. 依赖、打包、CI 和仓库配置
 
-### 19.1 requirements.txt
+### 17.1 requirements.txt
 
 [查看文件](../requirements.txt)
 
@@ -879,31 +757,31 @@ tmp_path 提供临时目录；monkeypatch 临时替换函数和环境；parametr
 - PySide6：GUI；
 - imageio-ffmpeg：FFmpeg 二进制。
 
-### 19.2 requirements-dev.txt
+### 17.2 requirements-dev.txt
 
 [查看文件](../requirements-dev.txt)
 
 在运行依赖上增加 pytest、PyInstaller 和 Python 3.10 使用的 tomli。
 
-### 19.3 pyproject.toml
+### 17.3 pyproject.toml
 
 [查看文件](../pyproject.toml)
 
 定义包名、版本、作者杨振、Apache-2.0、Python 版本、依赖、命令行入口、setuptools 和 pytest 配置。
 
-### 19.4 build_windows.ps1
+### 17.4 build_windows.ps1
 
 [查看文件](../build_windows.ps1)
 
 创建环境、安装依赖、复制 FFmpeg、运行 PyInstaller，并把 README、LICENSE、NOTICE、第三方声明和兼容说明放进 dist。
 
-### 19.5 livephoto.spec
+### 17.5 livephoto.spec
 
 [查看文件](../livephoto.spec)
 
 指定入口、FFmpeg、Qt 插件、qwindows.dll、排除模块、无控制台窗口和输出名称。
 
-### 19.6 GitHub Actions
+### 17.6 GitHub Actions
 
 [查看文件](../.github/workflows/ci.yml)
 
@@ -911,7 +789,7 @@ main 推送和 Pull Request 在 Windows 的 Python 3.10、3.12 上安装依赖�
 
 PYTHONUTF8=1 解决英文 Windows Runner 输出中文的问题；QT_QPA_PLATFORM=offscreen 让 UI 测试不依赖显示器。
 
-### 19.7 .gitignore
+### 17.7 .gitignore
 
 [查看文件](../.gitignore)
 
@@ -919,7 +797,7 @@ PYTHONUTF8=1 解决英文 Windows Runner 输出中文的问题；QT_QPA_PLATFORM
 
 注意：它只对尚未跟踪的文件生效，已提交文件不会自动消失。
 
-### 19.8 .gitattributes
+### 17.8 .gitattributes
 
 [查看文件](../.gitattributes)
 
@@ -927,7 +805,7 @@ PYTHONUTF8=1 解决英文 Windows Runner 输出中文的问题；QT_QPA_PLATFORM
 
 ---
 
-## 20. 文档、许可与发布文件
+## 18. 文档、许可与发布文件
 
 | 文件 | 用途 |
 |---|---|
@@ -943,9 +821,9 @@ PYTHONUTF8=1 解决英文 Windows Runner 输出中文的问题；QT_QPA_PLATFORM
 
 Apache-2.0 允许使用、修改和分发，但要求保留许可和相关 NOTICE。源码的 SPDX 和 Copyright 行让许可归属更明确。
 
-## 21. 从零理解 Git
+## 19. 从零理解 Git
 
-### 21.1 Git 是什么
+### 19.1 Git 是什么
 
 Git 是分布式版本控制系统，主要回答：
 
@@ -965,13 +843,13 @@ Git 不等于 GitHub：
 - push 才上传；
 - GitHub 只是众多远程服务之一。
 
-### 21.2 Git 保存快照
+### 19.2 Git 保存快照
 
 每个 commit 是项目快照，包含提交 SHA、作者、时间、说明、父提交和文件树。
 
 提交通过父提交连接成历史图，而不是简单的“撤销次数”。
 
-### 21.3 SHA
+### 19.3 SHA
 
 完整 SHA 示例：
 
@@ -987,7 +865,7 @@ Git 不等于 GitHub：
 
 只要仓库中不产生歧义，短 SHA 就能定位提交。
 
-### 21.4 HEAD
+### 19.4 HEAD
 
 HEAD 表示“你当前所在位置”。正常情况下 HEAD 指向当前分支，当前分支再指向最新提交。
 
@@ -997,7 +875,7 @@ HEAD → main → 最新提交
 
 ---
 
-## 22. Git 安装与首次配置
+## 20. Git 安装与首次配置
 
 检查版本：
 
@@ -1040,7 +918,7 @@ init 是把普通目录变成仓库；clone 是下载已有远程仓库。
 
 ---
 
-## 23. Git 最重要的四个区域
+## 21. Git 最重要的四个区域
 
 ~~~mermaid
 flowchart LR
@@ -1050,23 +928,23 @@ flowchart LR
     D -->|"git fetch / pull"| C
 ~~~
 
-### 23.1 工作区
+### 21.1 工作区
 
 你正在编辑的真实文件。
 
-### 23.2 暂存区
+### 21.2 暂存区
 
 下一次 commit 准备包含的内容。git add 不是上传，也不是永久保存，而是在选择下次提交。
 
-### 23.3 本地仓库
+### 21.3 本地仓库
 
 .git 目录保存提交、分支、标签和配置。git commit 只写本地。
 
-### 23.4 远程仓库
+### 21.4 远程仓库
 
 GitHub 上的副本。git push 才上传。
 
-### 23.5 一个文件的典型旅程
+### 21.5 一个文件的典型旅程
 
 ~~~text
 新建 notes.md
@@ -1088,9 +966,9 @@ git push
 
 ---
 
-## 24. 日常最常用 Git 命令
+## 22. 日常最常用 Git 命令
 
-### 24.1 git status
+### 22.1 git status
 
 ~~~powershell
 git status
@@ -1109,7 +987,7 @@ git status --short
 
 短状态有两列：第一列是暂存区状态，第二列是工作区状态。例如 MM 表示文件已经暂存过，但暂存后又继续修改。
 
-### 24.2 git diff
+### 22.2 git diff
 
 看工作区尚未暂存的变化：
 
@@ -1137,7 +1015,7 @@ git diff --check
 git diff --cached --check
 ~~~
 
-### 24.3 git add
+### 22.3 git add
 
 一个文件：
 
@@ -1167,7 +1045,7 @@ git add -p
 
 Git 会逐块询问是否暂存，适合把混在一起的修改拆成不同提交。
 
-### 24.4 git commit
+### 22.4 git commit
 
 ~~~powershell
 git commit -m "fix: correct video probe error"
@@ -1186,7 +1064,7 @@ git commit -m "fix: correct video probe error"
 | ci | CI |
 | chore | 其他维护 |
 
-### 24.5 完整日常循环
+### 22.5 完整日常循环
 
 ~~~powershell
 git status
@@ -1199,7 +1077,7 @@ git status
 git push
 ~~~
 
-### 24.6 .gitignore 不是删除工具
+### 22.6 .gitignore 不是删除工具
 
 加入 .gitignore 只阻止未来未跟踪文件被 add。已跟踪文件需要先从索引移除：
 
@@ -1217,7 +1095,7 @@ git rm -r --cached 目录名
 
 ---
 
-## 25. 查看历史、比较差异和定位问题
+## 23. 查看历史、比较差异和定位问题
 
 简洁历史：
 
@@ -1275,7 +1153,7 @@ git log --grep="CI" --oneline
 
 这些都是只读命令，可以放心练习。
 
-### 25.1 文件在某提交时的内容
+### 23.1 文件在某提交时的内容
 
 ~~~powershell
 git show 627fe74:README.md
@@ -1283,7 +1161,7 @@ git show 627fe74:README.md
 
 它不会切换版本，只把历史内容打印出来。
 
-### 25.2 判断问题从哪次提交开始
+### 23.2 判断问题从哪次提交开始
 
 高级命令 git bisect 使用二分查找：
 
@@ -1303,9 +1181,9 @@ git bisect reset
 
 ---
 
-## 26. 分支、合并和冲突
+## 24. 分支、合并和冲突
 
-### 26.1 分支是什么
+### 24.1 分支是什么
 
 分支是指向提交的可移动名称。main 是主线。
 
@@ -1328,14 +1206,14 @@ git branch -vv
 git switch main
 ~~~
 
-### 26.2 为什么使用分支
+### 24.2 为什么使用分支
 
 - main 保持可运行；
 - 独立实验；
 - 方便 Pull Request；
 - 不满意时可以丢弃分支。
 
-### 26.3 合并
+### 24.3 合并
 
 ~~~powershell
 git switch main
@@ -1346,7 +1224,7 @@ git merge feature/add-preview
 
 如果两边都有提交，Git 会整合历史，必要时创建 merge commit。
 
-### 26.4 冲突
+### 24.4 冲突
 
 两条分支修改同一文件同一位置时，可能出现：
 
@@ -1376,7 +1254,7 @@ main 的内容
 git merge --abort
 ~~~
 
-### 26.5 删除分支
+### 24.5 删除分支
 
 删除已合并本地分支：
 
@@ -1392,7 +1270,7 @@ git branch -d feature/add-preview
 git push origin --delete feature/add-preview
 ~~~
 
-### 26.6 stash
+### 24.6 stash
 
 工作做到一半但必须临时切分支：
 
@@ -1412,7 +1290,7 @@ stash 是临时架子，不应代替正式 commit。
 
 ---
 
-## 27. 远程仓库与 GitHub
+## 25. 远程仓库与 GitHub
 
 查看远程：
 
@@ -1460,13 +1338,13 @@ git log --oneline --graph --decorate --all
 git merge origin/main
 ~~~
 
-### 27.1 origin/main 是什么
+### 25.1 origin/main 是什么
 
 origin 是远程名称；origin/main 是本地记录的“远程 main 上次已知位置”。fetch 会更新它。
 
 它不是 GitHub 上实时移动的魔法指针；没有 fetch 时，本地可能不知道远程最新状态。
 
-### 27.2 Pull Request
+### 25.2 Pull Request
 
 推荐流程：
 
@@ -1482,7 +1360,7 @@ origin 是远程名称；origin/main 是本地记录的“远程 main 上次已�
 git push -u origin feature/add-preview
 ~~~
 
-### 27.3 fork
+### 25.3 fork
 
 没有原仓库写权限时，可以 Fork 到自己账号，在自己的副本创建分支和提交，再向原仓库发 PR。
 
@@ -1493,11 +1371,11 @@ git remote add upstream 原仓库地址
 git fetch upstream
 ~~~
 
-## 28. 撤销操作：restore、revert 和 reset
+## 26. 撤销操作：restore、revert 和 reset
 
 这是初学者最容易误操作的部分。操作前先运行 git status 和 git diff。
 
-### 28.1 丢弃未暂存修改
+### 26.1 丢弃未暂存修改
 
 ~~~powershell
 git diff 文件名
@@ -1506,7 +1384,7 @@ git restore 文件名
 
 restore 会覆盖工作区修改，通常不可恢复。只有明确不要这些变化时才执行。
 
-### 28.2 取消暂存但保留修改
+### 26.2 取消暂存但保留修改
 
 ~~~powershell
 git restore --staged 文件名
@@ -1514,7 +1392,7 @@ git restore --staged 文件名
 
 文件内容不变，只从下次提交清单移出。
 
-### 28.3 从历史恢复一个文件
+### 26.3 从历史恢复一个文件
 
 ~~~powershell
 git restore --source 某提交SHA -- 文件名
@@ -1522,7 +1400,7 @@ git restore --source 某提交SHA -- 文件名
 
 这会把历史版本写到当前工作区，之后你可以检查、测试并作为新修改提交。
 
-### 28.4 amend 最近提交
+### 26.4 amend 最近提交
 
 还没共享时补遗漏文件：
 
@@ -1539,7 +1417,7 @@ git commit --amend -m "新的提交说明"
 
 amend 会生成新 SHA。旧提交已经推送时要谨慎。
 
-### 28.5 安全撤销已公开提交
+### 26.5 安全撤销已公开提交
 
 ~~~powershell
 git revert 提交SHA
@@ -1547,7 +1425,7 @@ git revert 提交SHA
 
 revert 创建一个反向修改的新提交，不删除历史。公共 main 上优先使用。
 
-### 28.6 reset 三种模式
+### 26.6 reset 三种模式
 
 ~~~powershell
 git reset --soft HEAD~1
@@ -1563,11 +1441,11 @@ git reset --hard HEAD~1
 
 在不完全理解前，不要使用 reset --hard，也不要对共享分支 force push。
 
-### 28.7 HEAD~1
+### 26.7 HEAD~1
 
 HEAD~1 表示当前提交的第一个父提交，也就是通常所说的“上一个提交”。HEAD~2 是沿父链再往前一个。
 
-### 28.8 reflog
+### 26.8 reflog
 
 误移动本地分支后查看：
 
@@ -1577,7 +1455,7 @@ git reflog
 
 reflog 记录本机 HEAD 移动，有时能救回误删提交，但它不是永久备份，也不会上传到远程。
 
-### 28.9 revert 与 reset 怎样选
+### 26.9 revert 与 reset 怎样选
 
 | 情况 | 推荐 |
 |---|---|
@@ -1589,9 +1467,9 @@ reflog 记录本机 HEAD 移动，有时能救回误删提交，但它不是永�
 
 ---
 
-## 29. 标签与 GitHub Release
+## 27. 标签与 GitHub Release
 
-### 29.1 标签
+### 27.1 标签
 
 标签给某个提交稳定版本名：
 
@@ -1621,7 +1499,7 @@ git tag -d v0.2.0
 git push origin --delete v0.2.0
 ~~~
 
-### 29.2 Release
+### 27.2 Release
 
 GitHub Release 通常包含：
 
@@ -1643,7 +1521,7 @@ GitHub Release 通常包含：
 8. 更新 CHANGELOG；
 9. 创建标签和 Release。
 
-### 29.3 语义化版本
+### 27.3 语义化版本
 
 常见版本格式 major.minor.patch：
 
@@ -1655,9 +1533,9 @@ GitHub Release 通常包含：
 
 ---
 
-## 30. 本项目推荐的 Git 工作流
+## 28. 本项目推荐的 Git 工作流
 
-### 30.1 修改前
+### 28.1 修改前
 
 ~~~powershell
 git switch main
@@ -1666,7 +1544,7 @@ git status
 git switch -c feature/你的功能名
 ~~~
 
-### 30.2 开发中小步提交
+### 28.2 开发中小步提交
 
 ~~~powershell
 git add tests\相关测试.py
@@ -1677,7 +1555,7 @@ git commit -m "feat: implement expected behavior"
 
 一个提交尽量只做一件事。测试和实现也可以放在同一提交，只要目的单一、审查容易。
 
-### 30.3 提交前检查
+### 28.3 提交前检查
 
 ~~~powershell
 .\.venv\Scripts\python.exe -m pytest -q
@@ -1696,7 +1574,7 @@ git diff --cached --check
 git commit -m "说明"
 ~~~
 
-### 30.4 推送和 PR
+### 28.4 推送和 PR
 
 ~~~powershell
 git push -u origin feature/你的功能名
@@ -1704,7 +1582,7 @@ git push -u origin feature/你的功能名
 
 到 GitHub 创建 Pull Request，等 CI 变绿后合并。
 
-### 30.5 具体例子：封面预览
+### 28.5 具体例子：封面预览
 
 ~~~powershell
 git switch main
@@ -1722,7 +1600,7 @@ git commit -m "feat: add cover frame preview"
 git push -u origin feature/cover-preview
 ~~~
 
-### 30.6 文档修改示例
+### 28.6 文档修改示例
 
 ~~~powershell
 git switch -c docs/improve-learning-guide
@@ -1734,13 +1612,13 @@ git push -u origin docs/improve-learning-guide
 
 ---
 
-## 31. 常见错误与排查方法
+## 29. 常见错误与排查方法
 
-### 31.1 看见很多 __pycache__
+### 29.1 看见很多 __pycache__
 
 确认 .gitignore 包含 __pycache__/。若已经跟踪，使用 git rm --cached 移出索引，但先确认目标。
 
-### 31.2 push 提示 rejected
+### 29.2 push 提示 rejected
 
 远程有本地没有的提交：
 
@@ -1752,7 +1630,7 @@ git pull
 
 解决合并或冲突后再 push。不要一看到 rejected 就 force push。
 
-### 31.3 误 add 大视频
+### 29.3 误 add 大视频
 
 尚未 commit：
 
@@ -1764,17 +1642,17 @@ git restore --staged 大视频.mp4
 
 已经 commit 但没 push，可以重做本地提交；已经公开则涉及历史重写，初学者应先备份并寻求帮助。
 
-### 31.4 中文路径显示转义
+### 29.4 中文路径显示转义
 
 ~~~powershell
 git config --local core.quotepath false
 ~~~
 
-### 31.5 整份文件都变化
+### 29.5 整份文件都变化
 
 常见原因是 LF/CRLF。先检查 .gitattributes，不要提交巨大无意义差异。
 
-### 31.6 detached HEAD
+### 29.6 detached HEAD
 
 如果 git status 提示 HEAD detached，说明当前直接停在某个提交而不是分支。
 
@@ -1784,7 +1662,7 @@ git config --local core.quotepath false
 git switch -c rescue/my-work
 ~~~
 
-### 31.7 找不到 FFmpeg
+### 29.7 找不到 FFmpeg
 
 ~~~powershell
 .\.venv\Scripts\python.exe -c "from livephoto.core.tools import Toolchain; print(Toolchain.discover())"
@@ -1792,7 +1670,7 @@ git switch -c rescue/my-work
 
 普通用户通常重新运行“安装依赖.bat”即可。
 
-### 31.8 GUI 卡在视频分析
+### 29.8 GUI 卡在视频分析
 
 依次检查：
 
@@ -1803,18 +1681,18 @@ git switch -c rescue/my-work
 5. 日志是否显示异常；
 6. test_ui 是否通过。
 
-### 31.9 手机不识别
+### 29.9 手机不识别
 
 优先 USB 原文件传输，并检查：
 
 - 文件是否改名；
-- vivo JPG/MP4 是否同名；
+- 静图与 MOV 是否同名；
 - 是否都在 DCIM/Camera；
 - manifest 哈希是否一致；
 - 聊天软件是否压缩；
 - 相册是否重新扫描。
 
-### 31.10 GitHub Actions 本地通过、远程失败
+### 29.10 GitHub Actions 本地通过、远程失败
 
 常见原因：
 
@@ -1829,7 +1707,7 @@ git switch -c rescue/my-work
 
 ---
 
-## 32. 建议的学习路线和练习
+## 30. 建议的学习路线和练习
 
 ### 第一阶段：运行和观察
 
@@ -1882,8 +1760,7 @@ git switch -c learning/git-practice
 2. 查看生成的 Apple MOV；
 3. 比较多出的 meta/trak；
 4. 用十六进制查看器找 ftyp、moov、mdat；
-5. 阅读 Android XMP；
-6. 观察 vivo JPEG EOI 后数据。
+5. 用 AVFoundation 读回 MOV 的元数据键；
 
 ### 小功能练习
 
@@ -1901,7 +1778,7 @@ git switch -c learning/git-practice
 
 ---
 
-## 33. 术语速查表
+## 31. 术语速查表
 
 | 术语 | 简单解释 |
 |---|---|

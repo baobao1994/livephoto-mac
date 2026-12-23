@@ -43,7 +43,3 @@ def unique_bundle_dir(
         suffix += 1
     return candidate
 
-
-def vivo_pair_stem(now: datetime | None = None) -> str:
-    """Return the filename pattern used by vivo/OriginOS camera live photos."""
-    return (now or datetime.now()).strftime("IMG_%Y%m%d_%H%M%S")

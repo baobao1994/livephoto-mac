@@ -4,31 +4,44 @@
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D4?logo=windows)
 ![License](https://img.shields.io/badge/License-Apache--2.0-green)
 
-一个面向普通用户的 Windows 桌面工具：从视频中添加一个或多个片段，选择一个或多个目标设备，按需生成 iPhone Live Photo、标准 Android Motion Photo、vivo/iQOO OriginOS 动态照片或 Windows 通用封面和视频。
+一个面向普通用户的桌面工具：从视频中添加一个或多个片段，生成 **Apple 实况照片（Live Photo）**——一组能被 iPhone、iPad 和 Mac「照片」识别为实况照片的配对资源。
 
 ![视频转 Live 图界面](docs/assets/application.png)
 
 ## 核心特性
 
-- **按设备选择输出**：可同时选择多个设备，成品中不会混入未选择平台的文件。
+- **专注 Apple 生态**：成品就是标准的 Apple 实况照片配对资源，iPhone / iPad / Mac 都能识别。
 - **多片段独立生成**：一个视频可添加多个片段，每个片段分别得到独立成品目录。
 - **六十进制时间**：开始、时长和封面显示为 `00:03.00`，长视频自动显示小时。
-- **中文图形界面**：拖入视频，选择片段、设备和保存位置即可。
+- **封面与定格帧严格一致**：封面直接从成片里按帧号抽出，长按播放时定格的那一帧就是封面本身。
+- **保留拍摄信息**：源视频的拍摄时间与 GPS 会写进成品，导入相册后日期和位置都是对的。
+- **画面比例可选**：保持原比例，或裁成 9:16 / 1:1 / 16:9 / 3:4，静图与动态部分始终同尺寸。
+- **可以用自己的图当封面**：选一张本地照片，按同一套画幅裁切后作为静态封面。
+- **配套资产包**：额外生成 `.pvt` 配对资产目录，整个文件夹传给 iPhone 后自动成为实况照片。
+- **HEIC 静图**：默认用 HEIC（iPhone 相机原生格式，同画质体积约为 JPEG 的三分之一）。
+- **锁屏动态壁纸档**：可额外生成一套 1080×1920 / 60fps / HEVC 的产物，带 iOS 锁屏壁纸所需的元数据轨。
+- **可选长曝光**：把整段视频的光影累积成一张长曝光照片。
+- **批量转换**：命令行可以一次给多个视频，每个视频各自生成独立成品目录。
+- **生成后先预览**：转换完先看封面再决定保存、放弃还是重做。
+- **中文图形界面**：拖入视频，选择片段、画幅和保存位置即可。
 - **完全本地处理**：不上传视频，不依赖云服务。
 - **保留声音**：默认输出 H.264/AAC，也可选择静音。
 - **安全输出**：新建带时间戳的成品目录，不覆盖原文件。
-- **可验证**：manifest.json 记录文件大小和 SHA-256。
+- **可验证**：manifest.json 记录文件大小和 SHA-256；macOS 上还会用 Apple 的解析器再确认一次配对是否被系统识别。
 
 ## 平台兼容性
 
-| 平台 | 输出文件 | 预期使用方式 |
+| 平台 | 支持情况 | 说明 |
 |---|---|---|
-| iPhone / iPad | 同名 JPG + MOV | 使用支持配对资源的照片导入工具导入为 Live Photo |
-| 标准 Android | 以 MP.jpg 结尾的单文件 | 复制到 DCIM/Camera，用 Google Photos 或兼容相册打开 |
-| vivo / iQOO | 同名 IMG_*.jpg + IMG_*.mp4 | 两个文件一起复制到 DCIM/Camera，使用 OriginOS 相册 |
-| Windows | 普通 JPG + H.264/AAC MP4 | “照片”查看封面，“媒体播放器”播放视频 |
+| iPhone / iPad | ✅ 完整支持 | 配对资源与 `.pvt` 资产包，导入后相册显示 LIVE 标志，长按可播放 |
+| Mac「照片」 | ✅ 完整支持 | 转换后可直接写入「照片」资料库 |
+| iOS 17+ 锁屏动态壁纸 | ✅ 支持 | 勾选后额外生成一套专用产物，主照片固定在片段正中 |
+| Windows / Linux | ⚠️ 仅生成文件 | 可产出 HEIC/JPEG + MOV，但本工具不负责写入非 Apple 相册 |
 
-不同平台没有统一的动态照片容器，所以程序会按你的设备选择生成相应文件，而不是伪装成单个万能文件。详细传输方法与限制见 [兼容性说明](docs/COMPATIBILITY.md)。
+本工具只做 Apple 生态的实况照片。Android Motion Photo、vivo/iQOO OriginOS 等格式**不再支持**——
+它们与 Apple 的配对机制完全不同，同时维护多套格式会让每一套都做不精。
+
+详细传输方法与限制见 [兼容性说明](docs/COMPATIBILITY.md)。
 
 ## 下载与使用
 
@@ -38,26 +51,27 @@
 2. 双击“视频转Live图.exe”。
 3. 拖入视频，或点击“浏览视频”。
 4. 使用 `00:03.00` 格式调整开始、时长和封面；需要时点击“添加片段”。
-5. 至少勾选一种兼容设备并选择保存位置。
-6. 点击“生成所选设备的 Live 图”。
+5. 选择静图格式（JPEG 或 HEIC）和保存位置。
+6. 点击“生成实况照片”。
 
-每个片段都会得到一个独立成品目录，并附带仅针对所选设备的“使用说明.txt”。
+每个片段都会得到一个独立成品目录，并附带“使用说明.txt”。
 
 ## 成品文件说明
 
-假设输入视频名为“假期.mp4”，下表文件只会在选中相应设备时生成：
+假设输入视频名为“假期.mp4”，成品目录里有：
 
 | 文件 | 用途 |
 |---|---|
-| 假期.jpg + 假期.mov | Apple Live Photo 配对 |
-| 假期MP.jpg | Android Motion Photo 1.0 单文件 |
-| IMG_日期_时间.jpg + 同名 MP4 | vivo/iQOO OriginOS 配对 |
-| 假期_Windows封面.jpg | Windows 静态封面 |
-| 假期_Windows.mp4 | Windows/安卓通用动态内容 |
+| 假期.jpg + 假期.mov | Apple Live Photo 配对资源（**不能当两个普通文件分开传**） |
+| 假期.pvt/ | Apple 配对资产包，整个文件夹传给 iPhone 即成实况照片 |
+| 假期_长曝光.jpg | 可选，把整段视频的光影累积成一张 |
+| 假期_锁屏壁纸.heic + 假期_锁屏壁纸.mov | 可选的锁屏动态壁纸档 |
 | manifest.json | 文件角色、大小、哈希和转换参数 |
-| 使用说明.txt | 针对各平台的传输步骤 |
+| 使用说明.txt | 针对 iOS 的传输步骤 |
 
-配对文件不能只传其中一个，也不能修改为不同的主文件名。微信、QQ 等聊天软件可能压缩图片或丢失元数据，不适合传输原始动态照片。
+`假期.jpg` 和 `假期.mov` 靠内部资产标识绑定，是**一对配对资源**，分开传或用普通文件传输都会丢失 Live 效果。
+可靠的做法有三条，详见[兼容性说明](docs/COMPATIBILITY.md)：在 macOS 上从「照片」里隔空投送整张实况照片、
+把 `假期.pvt` 整个文件夹传过去、或交给能识别配对的第三方导入工具。
 
 ## 从源码运行
 
@@ -82,13 +96,23 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m livephoto convert "输入.mp4" --output "成品目录"
 ~~~
 
-只生成 vivo/iQOO 与 Windows 文件：
+静图改用 JPEG（需要兼容 Windows 看图软件时）：
 
 ~~~powershell
-.\.venv\Scripts\python.exe -m livephoto convert "输入.mp4" --output "成品目录" --target vivo --target windows
+.\.venv\Scripts\python.exe -m livephoto convert "输入.mp4" --output "成品目录" --jpeg
 ~~~
 
-`--target` 可重复使用，可选值为 `iphone`、`android`、`vivo`、`windows`；省略时为了兼容旧版命令行用法，仍生成全部目标。
+额外生成一套锁屏动态壁纸档（1080×1920 / 60fps / HEVC）：
+
+~~~powershell
+.\.venv\Scripts\python.exe -m livephoto convert "输入.mp4" --output "成品目录" --lock-screen-wallpaper
+~~~
+
+一次转换多个视频：
+
+~~~powershell
+.\.venv\Scripts\python.exe -m livephoto convert "输入1.mp4" "输入2.mp4" --output "成品目录"
+~~~
 
 ## 测试与构建
 
@@ -122,10 +146,9 @@ docs/           架构、兼容性与开发文档
 
 ## 已知限制
 
-- Android 厂商相册对 Motion Photo 的支持并不一致。
-- vivo/iQOO 格式属于厂商私有实现，目前基于 iQOO Neo8 Pro 原生样本适配。
 - Apple Live Photo 是否被识别，也取决于导入工具是否保留配对关系和元数据。
-- Windows 没有统一识别 Apple/Android 动态照片的机制，因此提供普通 JPG 和 MP4。
+- iOS 锁屏动态壁纸要求主照片位于片段中间三分之一，且前后有足够动态；工具会在封面贴近片段边缘时给出警告。
+- macOS 系统不支持把实况照片作为动态壁纸播放，只能作为静态图使用。
 - 程序不负责把文件直接写入手机相册。
 
 ## 作者与许可

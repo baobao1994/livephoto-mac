@@ -24,10 +24,46 @@ def _system_binaries(name: str) -> tuple[Path, ...]:
     return tuple(directory / name for directory in _SYSTEM_BIN_DIRS)
 
 
+# 各平台优先尝试的硬件解码器。第一个本机支持的会被选中。
+HWACCEL_PRIORITY = {
+    "darwin": ("videotoolbox",),
+    "windows": ("d3d11va", "qsv", "cuda"),
+    "linux": ("vaapi", "cuda", "nvdec"),
+}
+
+
+def detect_hwaccel(ffmpeg: Path) -> str | None:
+    """探测本机可用的硬件解码器，没有就返回 None。
+
+    用 ``LIVEPHOTO_HWACCEL`` 可以强制指定；设成 ``off`` 明确禁用。
+    """
+    override = os.environ.get("LIVEPHOTO_HWACCEL")
+    if override is not None:
+        value = override.strip().lower()
+        return None if value in {"", "off", "0", "none", "disabled"} else value
+    try:
+        result = run_capture([ffmpeg, "-hide_banner", "-hwaccels"], timeout=15.0)
+    except OSError:
+        # 探测失败不能影响主流程，没有硬件解码照样能转。
+        return None
+    if result.returncode != 0:
+        return None
+    supported = {
+        line.strip().lower()
+        for line in (result.stdout + result.stderr).splitlines()
+        if line.strip() and not line.lower().startswith("hardware")
+    }
+    for name in HWACCEL_PRIORITY.get(sys.platform, ()):
+        if name in supported:
+            return name
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Toolchain:
     ffmpeg: Path
     ffprobe: Path | None = None
+    hwaccel: str | None = None
 
     @classmethod
     def discover(
@@ -106,7 +142,7 @@ class Toolchain:
             else _system_binaries(ffprobe_name)
         )
         ffprobe = next((item.resolve() for item in probe_candidates if item.is_file()), None)
-        return cls(ffmpeg=ffmpeg, ffprobe=ffprobe)
+        return cls(ffmpeg=ffmpeg, ffprobe=ffprobe, hwaccel=detect_hwaccel(ffmpeg))
 
 
 def run_capture(

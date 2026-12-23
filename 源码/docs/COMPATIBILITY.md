@@ -1,80 +1,162 @@
 # 兼容性与传输说明
 
-## 为什么需要多套文件
+本工具只做 **Apple 实况照片（Live Photo）**。
 
-Apple Live Photo、Android Motion Photo、vivo/iQOO OriginOS 动态照片和 Windows 普通媒体没有统一容器。本程序让用户选择一个或多个目标设备，并且只生成所选设备需要的文件；如果需要普通 MP4 回退，请同时勾选 Windows。
+Android Motion Photo、vivo/iQOO OriginOS 动态照片和 Windows 通用媒体都不再支持——
+它们与 Apple 的配对机制完全不同，同时维护多套格式会让每一套都做不精。
 
-## 如何选择输出设备
+## 成品里有什么
 
-- 只使用 iQOO/vivo 手机：勾选“vivo / iQOO”；
-- 只在 Windows 查看：勾选“Windows”；
-- 同时需要手机原生动态照片和电脑通用文件：同时勾选相应手机与 Windows；
-- 不确定 Android 相册支持哪种格式：可以同时选择“标准 Android”和手机厂商对应选项进行测试。
+每个片段生成一个独立目录：
 
-界面默认不选择设备，至少勾选一项后才能开始。一个视频可以添加多个片段，每个片段分别生成一个目录，未选择平台的文件和说明不会出现在成品中。
+| 文件 | 用途 |
+|---|---|
+| `<名字>.jpg` / `<名字>.heic` | 静态图，带 Apple MakerNote 里的配对标识 |
+| `<名字>.mov` | H.264/AAC 视频，含 content identifier 与 still-image-time 轨 |
+| `<名字>.pvt/` | Apple 配对资产包，整个文件夹传给 iPhone 即成实况照片 |
+| `<名字>_长曝光.jpg` | 可选，把整段视频的光影累积成一张 |
+| `manifest.json` | 文件角色、大小、哈希和转换参数 |
+| `使用说明.txt` | 针对 iOS 的传输步骤 |
 
 ## iPhone / iPad
 
-使用同名 JPG 和 MOV：
+### 为什么要分两种方式传
 
-1. 同时选择两个文件，不要只传其中一个。
-2. 保持完全相同的主文件名。
-3. 使用 iCloud 照片、PhotoSync 或支持 Live Photo 配对导入的工具。
-4. 避免微信、QQ 等会压缩或拆分资源的软件。
+成品目录里的 `.jpg` 和 `.mov` 是一对**配对资源**，靠内部的资产标识绑定。
+它们不是两个可以分开传输的普通文件——用聊天软件、网盘或访达直接隔空投送这两个文件，
+iPhone 收到的是一张静态照片加一个普通视频，Live 效果直接丢失。
 
-MOV 包含 content identifier 与 still-image-time 元数据轨，JPEG MakerNote 中包含相同的资产标识。文件结构正确并不代表任意传输工具都能按配对资源导入。
+真正能传过去的只有两类东西：**一张已经成型的实况照片资产**，或者**Apple 的配对资产包**。
 
-macOS 副本在选 iPhone 目标时，除了把 JPG + MOV 导出到目标文件夹，默认还会通过系统 PhotoKit 把它们自动作为一张 Live Photo 导入 Mac“照片”资料库，无需打开 Photos.app；首次会请求一次“照片”资料库写入授权。不想自动导入可在 GUI 取消对应复选框，或给 CLI 加 `--no-import-photos`。导入后在「照片」里选择这张 LIVE 图隔空投送，或用 iCloud 照片同步到 iPhone。直接隔空投送两个原始文件只会得到两个文件。
+### 三条可行路径
 
-## 标准 Android / Google Photos
+1. **macOS（最省事，工具已内置）**
+   工具会把这对资源通过 PhotoKit 直接写成「照片」里的一张实况照片。
+   在「照片」里选中那张带 LIVE 标志的照片 → 共享 → 隔空投送，或用 iCloud 照片同步到 iPhone。
+   这样过去的是一整张实况照片，iPhone 收到就是 LIVE。
 
-使用以 MP.jpg 结尾的单文件：
+2. **任意系统（推荐给 Windows 用户）**
+   把成品目录里的 `<名字>.pvt` **整个文件夹**传给 iPhone。
+   `.pvt` 是 Apple 自己的配对资产包，iOS 收到后会自动组装成一张实况照片。
+   必须传整个文件夹并选择「照片」接收；只传里面那两个文件不会配对。
+   这个格式没有公开文档，Apple 随时可能改变行为，失败时改用第 1 或第 3 条。
 
-1. 复制到手机内部存储的 DCIM/Camera。
-2. 等待系统完成媒体扫描。
-3. 使用 Google Photos 或明确支持 Motion Photo 的相册打开。
+3. **第三方导入工具**
+   把同名静图和 MOV **一起**交给能识别配对的工具（例如 PhotoSync、Imyfone 之类），
+   由它们按配对语义导入。是否配对取决于工具的实现。
 
-文件同时包含 Android Motion Photo 1.0 Camera XMP、GContainer 资源目录和旧版 MicroVideo 字段。部分厂商相册会忽略这些标准元数据，此时请播放 Windows MP4。
+### 不要这样做
 
-Android 官方格式说明：<https://developer.android.com/media/platform/motion-photo-format>
+- ❌ 聊天软件、网盘、访达直接隔空投送 `xx.jpg` 和 `xx.mov`
+- ❌ 只发其中一个文件
+- ❌ 改名后单独发送
 
-## vivo / iQOO OriginOS
+### 静图格式：JPEG 还是 HEIC
 
-使用同名 IMG_*.jpg 和 IMG_*.mp4：
+| 格式 | 体积 | 兼容性 |
+|---|---|---|
+| HEIC（默认） | 约为 JPEG 的三分之一 | iPhone / iPad / Mac 原生支持；部分 Windows 看图软件打不开 |
+| JPEG | 基准 | 所有设备、所有看图软件都能打开 |
 
-1. 两个文件必须一起复制到 DCIM/Camera。
-2. 不要改名，不要只复制其中一个。
-3. 推荐使用 USB 文件传输。
-4. 复制后重新打开 OriginOS 相册；必要时等待扫描或重启相册。
-5. 打开照片并长按播放。
+iPhone 相机原生产出的是 HEIC 静图 + HEVC 视频，所以 HEIC 才是系统原生形态，工具默认给 HEIC。
+但 Windows 与部分看图软件打不开 HEIC——需要兼容时在界面改选 JPEG，或命令行加 `--jpeg`。
 
-JPEG 和 MP4 中写入相同的 28 字符 vivo Live Photo ID。当前实现基于 iQOO Neo8 Pro 原生样本的私有尾部和 vivoMediaExtInfo UUID box；不同机型和 OriginOS 版本可能存在差异。
+两种格式都会写入完整的 Apple MakerNote，配对行为完全一致。
 
-## Windows
+两种格式都会写入完整的 Apple MakerNote，配对行为完全一致。
 
-- 使用“照片”打开 *_Windows封面.jpg。
-- 使用“媒体播放器”或“照片”播放 *_Windows.mp4。
+### 关于 iOS 系统级校验
 
-Windows 通常不会把 Apple 或 Android 专用格式统一显示成一项动态照片，因此普通 JPEG 和 MP4 是最可靠的回退。
+转换完成后，程序会在 macOS 上用 Apple 的 `PHLivePhoto` 解析器再校验一次这对文件，
+看 Apple 框架是否认它是 Live Photo。该校验不读写照片资料库、不会弹授权框；
+结果记在 `manifest.json` 的 `verification.ios_system_check`（`passed` / `failed` / `skipped`）。
+`failed` 只是一条警告，成品照常交付——有些配对结构完全正确，只是需要第三方导入工具才能被识别。
+
+更进一步的端到端验证（真的在 iOS 相册里创建资产并读回系统判定）可以用
+`scripts/verify_ios_livephoto.py`，见 [开发文档](DEVELOPMENT.md)。
+
+## 拍摄信息
+
+静图会尽量保留源视频的拍摄信息：
+
+- 拍摄时间来自源文件的 `creation_time`，按本机时区换算后写入 EXIF 的 `DateTime`、`DateTimeOriginal` 和 `DateTimeDigitized`；
+- 源视频带 GPS 坐标时，一并写入 EXIF 的 GPS IFD；
+- 源视频没有拍摄时间时，**不写时间**——避免把转换时刻当成拍摄时刻。
+
+MOV 侧写入的 `com.apple.quicktime.creationdate` 用的是**本地墙钟时间 + UTC 偏移**
+（如 `2023-01-13T09:05:43+0800`），与真机文件一致；不是 UTC 的 `Z` 结尾。
+
+这样导入相册后，实况照片会出现在正确的拍摄日期和位置上，而不是转换当天。
+
+## 锁屏动态壁纸（iOS 17+）
+
+把实况照片设为锁屏壁纸，唤醒时会自动播一次动画。
+
+### 工具的「锁屏动态壁纸档」
+
+勾选"额外生成一套锁屏动态壁纸档"（命令行 `--lock-screen-wallpaper`）会多出一对文件：
+
+```
+<名字>_锁屏壁纸.heic   ← 1080×1920 静图
+<名字>_锁屏壁纸.mov    ← 60fps / HEVC(hvc1) 视频
+```
+
+这一档与普通实况照片的差别不只是分辨率——它多了 iOS 判定锁屏壁纸所需的元数据：
+
+| 项目 | 普通实况照片 | 锁屏动态壁纸档 |
+|---|---|---|
+| 分辨率 | 跟随源视频 | 固定 1080×1920 |
+| 帧率 | 30fps | 60fps |
+| 编码 | H.264 | HEVC（hvc1） |
+| 长度 | 用户指定（1–15 秒） | 固定 1 秒（60 帧） |
+| 元数据轨 | 1 条（still-image-time） | 2 条（+ live-photo-info） |
+| 主照片位置 | 用户指定 | 固定在片段正中 |
+
+这一档是**独立产物**，不替换普通实况照片——两者用途不同，可以同时存在。
+
+**主照片必须落在片段中间。** iOS 需要在主照片前后各取一段动态来生成壁纸动画，
+主照片贴在片段首尾时系统会拒绝，提示「动态效果不可用」
+（英文界面是 "Motion from this Live Photo is not supported as a wallpaper"）。
+
+工具的做法：
+
+- 默认封面取片段中点；
+- 转换后检查主照片位置，贴近片段边缘（25%~75% 之外）时在 `manifest.json` 的
+  `verification.warnings` 里给出警告，并在界面日志中提示；
+- 提示同时说明：照片 App 里若套用了「循环播放」「来回播放」「长时间曝光」效果，
+  也要改回「实况」才会动。
+
+macOS **没有**原生的实况照片动态壁纸功能，系统设置里只能把它当静态图使用。
+Mac 端的价值在于「照片」App 里的完整实况照片，不在桌面。
+
+## 长曝光照片
+
+勾选"额外生成一张长曝光照片"或加 `--long-exposure` 后，会多出一张 `名字_长曝光.jpg`。
+它用 `tmix` 把整段视频的每一帧累积叠加，得到光影轨迹的效果——适合流水、车灯这类场景。
+它是一个独立文件，不参与配对，删掉不影响成品。
 
 ## 常见问题
 
-### 手机只显示静态图
-
-确认使用了对应平台的文件组合，并检查是否完整复制到 DCIM/Camera。聊天软件中转后应重新使用原文件传输。
-
 ### iPhone 显示成两个项目
 
-传输工具没有按 Live Photo 配对资源导入，或者主文件名/元数据被修改。请使用支持配对导入的工具重新导入 JPG 和 MOV。
+传输工具没有按 Live Photo 配对资源导入，或者主文件名/元数据被修改。
+请使用支持配对导入的工具重新导入静图和 MOV，或改用 `.pvt` 整个文件夹传输。
 
-### vivo/iQOO 显示两个项目
+### 设为锁屏壁纸时提示「动态效果不可用」
 
-确认 JPG 与 MP4 主文件名完全一致，并使用 USB 一起复制。删除失败导入的旧文件后等待媒体扫描再试。
+主照片落在片段边缘。把封面拖到片段中间三分之一，或在照片 App 里编辑 →
+「实况」→ 把主要照片移到中间 → 完成后重设壁纸。
 
 ### 没有声音
 
-确认转换时没有勾选“静音”，并确认源视频有音轨。系统长按播放时是否输出声音由相册决定；可播放 Windows MP4 检查音轨。
+确认转换时没有勾选"静音"，并确认源视频有音轨。
 
 ### 传输后文件是否完整
 
 manifest.json 记录每个文件的大小和 SHA-256。开发者可以运行 scripts/verify_bundle.py 做结构校验。
+
+## 非 Apple 平台
+
+本工具**不负责**把文件写入非 Apple 相册，也不生成 Android Motion Photo 或 vivo 格式。
+在 Windows / Linux 上仍可生成文件（配对资源 + `.pvt` 资产包），
+但要装进非苹果设备的相册，需要该相册自己支持 Apple 的配对语义。

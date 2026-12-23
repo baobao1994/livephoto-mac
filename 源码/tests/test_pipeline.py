@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livephoto.core.models import TARGET_ORDER, ConversionOptions, VideoInfo
+from livephoto.core.models import ConversionOptions, VideoInfo
 from livephoto.core.pipeline import Converter
 from livephoto.core.tools import Toolchain
 
@@ -43,32 +43,23 @@ def fake_dependencies(calls: list[str], fail_on_run: int | None = None):
         if fail_on_run == run_count:
             raise RuntimeError("planned failure")
         target = Path(command[-1])
-        if target.suffix.lower() in {".jpg", ".jpeg"}:
+        if target.suffix.lower() in {".jpg", ".jpeg", ".png"}:
             Image.new("RGB", (32, 18), (20, 80, 160)).save(target)
         else:
             target.write_bytes(b"fake-video")
         if progress:
             progress(1.0)
 
-    def apple_jpeg(source, output, _asset_id):
+    def apple_jpeg(source, output, _asset_id, **_kwargs):
         calls.append("apple-jpeg")
         shutil.copy2(source, output)
 
-    def apple_mov(source, output, _asset_id, _still, _duration):
+    def apple_mov(source, output, _asset_id, _still, _duration, **_kwargs):
         calls.append("apple-mov")
         shutil.copy2(source, output)
 
-    def motion(still, video, output, _presentation):
-        calls.append("android")
-        output.write_bytes(still.read_bytes() + video.read_bytes())
-
-    def vivo(still, video, output_jpeg, output_mp4, *, live_photo_id, image_time):
-        calls.append(f"vivo:{image_time}")
-        output_jpeg.write_bytes(still.read_bytes() + live_photo_id.encode("ascii"))
-        output_mp4.write_bytes(video.read_bytes() + live_photo_id.encode("ascii"))
-
-    def verify(paths, targets, _asset_id, _vivo_id):
-        calls.append(f"verify:{','.join(sorted(targets))}")
+    def verify(paths, _asset_id):
+        calls.append("verify")
         assert all(path.is_file() for path in paths.values())
 
     return dict(
@@ -76,9 +67,8 @@ def fake_dependencies(calls: list[str], fail_on_run: int | None = None):
         ffmpeg_fn=run,
         apple_jpeg_fn=apple_jpeg,
         apple_mov_fn=apple_mov,
-        motion_fn=motion,
-        vivo_fn=vivo,
         verify_fn=verify,
+        photos_validate_fn=lambda _photo, _video: "",
     )
 
 
@@ -94,29 +84,18 @@ def test_converter_runs_stages_and_publishes_manifest(tmp_path: Path):
     assert bundle.directory.is_dir()
     apple_photo = bundle.by_role("iphone_photo")
     apple_video = bundle.by_role("iphone_video")
-    android_photo = bundle.by_role("android_motion_photo")
-    vivo_photo = bundle.by_role("vivo_live_photo_image")
-    vivo_video = bundle.by_role("vivo_live_photo_video")
     assert apple_photo is not None and apple_video is not None
     assert apple_photo.stem == apple_video.stem
-    assert android_photo is not None and android_photo.stem.endswith("MP")
-    assert vivo_photo is not None and vivo_video is not None
-    assert vivo_photo.stem == vivo_video.stem
-    assert vivo_photo.stem.startswith("IMG_")
     assert bundle.instructions.is_file()
     instructions = bundle.instructions.read_text(encoding="utf-8")
-    assert "vivo/iQOO OriginOS" in instructions
-    assert vivo_photo.name in instructions
-    assert "DCIM/Camera" in instructions
+    assert "iPhone / iPad" in instructions
     assert calls == [
         "probe",
         "run:.mp4",
-        "run:.jpg",
+        "run:.png",
         "apple-jpeg",
         "apple-mov",
-        "android",
-        "vivo:45",
-        "verify:android,iphone,vivo,windows",
+        "verify",
     ]
     assert progress[0] == (0, "探测视频")
     assert progress[-1] == (100, "转换完成")
@@ -126,86 +105,42 @@ def test_converter_runs_stages_and_publishes_manifest(tmp_path: Path):
     assert manifest["schema_version"] == 3
     assert manifest["source_name"] == "家庭 视频.mp4"
     assert manifest["asset_id"]
-    assert len(manifest["vivo_live_photo_id"]) == 28
-    assert manifest["targets"] == list(TARGET_ORDER)
+    assert manifest["target"] == "apple-live-photo"
     assert {item["role"] for item in manifest["files"]} == {
         "iphone_photo",
         "iphone_video",
-        "android_motion_photo",
-        "vivo_live_photo_image",
-        "vivo_live_photo_video",
-        "windows_photo",
-        "windows_video",
         "instructions",
     }
     assert all(len(item["sha256"]) == 64 for item in manifest["files"])
 
 
-@pytest.mark.parametrize(
-    ("targets", "expected_roles", "forbidden_calls"),
-    [
-        (
-            frozenset({"iphone"}),
-            {"iphone_photo", "iphone_video", "instructions"},
-            {"android", "vivo:45"},
-        ),
-        (
-            frozenset({"android"}),
-            {"android_motion_photo", "instructions"},
-            {"apple-jpeg", "apple-mov", "vivo:45"},
-        ),
-        (
-            frozenset({"vivo"}),
-            {"vivo_live_photo_image", "vivo_live_photo_video", "instructions"},
-            {"apple-jpeg", "apple-mov", "android"},
-        ),
-        (
-            frozenset({"windows"}),
-            {"windows_photo", "windows_video", "instructions"},
-            {"apple-jpeg", "apple-mov", "android", "vivo:45"},
-        ),
-    ],
-)
-def test_converter_generates_only_selected_targets(
-    tmp_path: Path,
-    targets: frozenset[str],
-    expected_roles: set[str],
-    forbidden_calls: set[str],
-):
+def test_converter_generates_only_apple_pair(tmp_path: Path):
     calls: list[str] = []
     converter = Converter(Toolchain(Path("ffmpeg")), **fake_dependencies(calls))
 
-    bundle = converter.convert(options(tmp_path, targets=targets))
+    bundle = converter.convert(options(tmp_path))
 
     manifest = json.loads(bundle.manifest.read_text(encoding="utf-8"))
+    expected_roles = {"iphone_photo", "iphone_video", "instructions"}
     assert {item["role"] for item in manifest["files"]} == expected_roles
     assert {item.role for item in bundle.outputs} == expected_roles - {"instructions"}
-    assert not forbidden_calls.intersection(calls)
     assert calls.count("run:.mp4") == 1
-    assert calls.count("run:.jpg") == 1
+    assert calls.count("run:.png") == 1
     assert manifest["schema_version"] == 3
-    assert manifest["targets"] == [target for target in TARGET_ORDER if target in targets]
+    assert manifest["target"] == "apple-live-photo"
     assert not any(path.name.startswith(".common") for path in bundle.directory.iterdir())
 
 
-def test_converter_instructions_and_directory_follow_selection(tmp_path: Path):
+def test_converter_instructions_and_directory_follow_the_segment(tmp_path: Path):
     calls: list[str] = []
     converter = Converter(Toolchain(Path("ffmpeg")), **fake_dependencies(calls))
 
-    bundle = converter.convert(
-        options(
-            tmp_path,
-            targets=frozenset({"vivo"}),
-            segment_label="片段02",
-        )
-    )
+    bundle = converter.convert(options(tmp_path, segment_label="片段02"))
 
     instructions = bundle.instructions.read_text(encoding="utf-8")
     assert "片段02" in bundle.directory.name
-    assert "vivo/iQOO OriginOS" in instructions
-    assert "iPhone / iPad" not in instructions
-    assert "标准 Android / Google Photos" not in instructions
-    assert "Windows\n-------" not in instructions
+    assert "iPhone / iPad" in instructions
+    assert ".pvt" in instructions
 
 
 def test_converter_failure_removes_temporary_directory_and_publishes_nothing(tmp_path: Path):
@@ -278,3 +213,63 @@ def test_converter_does_not_repeat_identical_progress_updates(tmp_path: Path):
     )
 
     assert progress.count((5, "生成共用兼容视频")) == 1
+
+
+def test_system_validation_failure_warns_without_blocking_delivery(tmp_path: Path):
+    calls: list[str] = []
+    dependencies = fake_dependencies(calls)
+
+    def failing_validator(_photo, _video):
+        raise RuntimeError("配对无法识别")
+
+    dependencies["photos_validate_fn"] = failing_validator
+    converter = Converter(Toolchain(Path("ffmpeg")), **dependencies)
+
+    bundle = converter.convert(options(tmp_path))
+
+    assert bundle.directory.is_dir()
+    assert bundle.by_role("iphone_photo") is not None
+    assert bundle.warnings == ("iOS 系统级校验未通过：配对无法识别",)
+    manifest = json.loads(bundle.manifest.read_text(encoding="utf-8"))
+    assert manifest["verification"]["ios_system_check"] == "failed"
+    assert manifest["verification"]["warnings"]
+
+
+def test_system_validation_is_skipped_without_a_validator(tmp_path: Path, monkeypatch):
+    calls: list[str] = []
+    dependencies = fake_dependencies(calls)
+    dependencies["photos_validate_fn"] = None
+    monkeypatch.setattr(
+        "livephoto.core.pipeline.photos_validate_supported", lambda: False
+    )
+    converter = Converter(Toolchain(Path("ffmpeg")), **dependencies)
+
+    bundle = converter.convert(options(tmp_path))
+
+    assert bundle.warnings == ()
+    manifest = json.loads(bundle.manifest.read_text(encoding="utf-8"))
+    assert manifest["verification"]["ios_system_check"] == "skipped"
+
+
+def test_system_validation_runs_when_supported(tmp_path: Path, monkeypatch):
+    calls: list[str] = []
+    dependencies = fake_dependencies(calls)
+    monkeypatch.setattr(
+        "livephoto.core.pipeline.photos_validate_supported", lambda: True
+    )
+    converter = Converter(Toolchain(Path("ffmpeg")), **dependencies)
+
+    bundle = converter.convert(options(tmp_path))
+
+    manifest = json.loads(bundle.manifest.read_text(encoding="utf-8"))
+    assert manifest["verification"]["ios_system_check"] == "passed"
+
+
+def test_manifest_records_the_cover_frame_number(tmp_path: Path):
+    calls: list[str] = []
+    converter = Converter(Toolchain(Path("ffmpeg")), **fake_dependencies(calls))
+
+    bundle = converter.convert(options(tmp_path, cover_time=1.5))
+
+    manifest = json.loads(bundle.manifest.read_text(encoding="utf-8"))
+    assert manifest["verification"]["cover_frame"] == 45

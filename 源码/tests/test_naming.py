@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from livephoto.core.naming import safe_stem, unique_bundle_dir, vivo_pair_stem
+from livephoto.core.naming import safe_stem, unique_bundle_dir
 
 
 def test_safe_stem_handles_windows_illegal_characters():
@@ -30,7 +30,3 @@ def test_unique_bundle_dir_uses_timestamp_and_suffix(tmp_path: Path):
     assert second.name == "假期_Live图_20260718_090807_2"
 
 
-def test_vivo_pair_stem_uses_originos_camera_pattern():
-    now = datetime(2026, 7, 18, 12, 34, 56)
-
-    assert vivo_pair_stem(now) == "IMG_20260718_123456"

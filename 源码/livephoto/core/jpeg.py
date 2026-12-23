@@ -2,11 +2,27 @@
 # Copyright 2026 杨振
 from __future__ import annotations
 
+from pathlib import Path
+
+from PIL import Image
+
 
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"
 APP1 = b"\xff\xe1"
 XMP_HEADER = b"http://ns.adobe.com/xap/1.0/\x00"
+
+
+def encode_cover(source: Path, output: Path) -> None:
+    """把封面帧编码成 JPEG。
+
+    封面先以 PNG 从视频里无损取出，再在这里做唯一一次有损编码。
+    如果让 FFmpeg 直接出 JPEG、再让 Pillow 存一次，色度信息会被压两遍，
+    画质和体积都吃亏。
+    """
+    with Image.open(source) as original:
+        image = original.convert("RGB")
+        image.save(output, format="JPEG", quality=95, subsampling=0)
 
 
 def _segments(jpeg: bytes):

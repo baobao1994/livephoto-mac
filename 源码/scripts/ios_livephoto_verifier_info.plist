@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>LivePhotoVerifier</string>
+  <key>CFBundleIdentifier</key><string>com.local.livephotoverifier</string>
+  <key>CFBundleName</key><string>LivePhotoVerifier</string>
+  <key>CFBundleDisplayName</key><string>实况照片校验</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSRequiresIPhoneOS</key><true/>
+  <key>MinimumOSVersion</key><string>17.0</string>
+  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>UILaunchScreen</key><dict/>
+  <key>UIApplicationSceneManifest</key>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key><false/>
+    <key>UISceneConfigurations</key>
+    <dict>
+      <key>UIWindowSceneSessionRoleApplication</key>
+      <array>
+        <dict>
+          <key>UISceneConfigurationName</key><string>Default Configuration</string>
+          <key>UISceneDelegateClassName</key><string>Verifier</string>
+        </dict>
+      </array>
+    </dict>
+  </dict>
+  <key>NSPhotoLibraryAddUsageDescription</key><string>用于把待验证的实况照片写入模拟器相册</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>用于校验实况照片的配对资源</string>
+</dict>
+</plist>

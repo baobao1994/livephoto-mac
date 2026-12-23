@@ -38,7 +38,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe -m pytest -q
 ~~~
 
-测试使用 tmp_path 和微型脱敏媒体，不依赖仓库中的真实照片或视频。vivo/iQOO 结构夹具独立构建，避免写入器与解析器共享同一个错误。
+测试使用 tmp_path 和微型脱敏媒体，不依赖仓库中的真实照片或视频。配对结构的夹具独立构建，避免写入器与解析器共享同一个错误。
 
 ## 文档与仓库检查
 
@@ -61,7 +61,7 @@ $bundle = Get-ChildItem verification\output -Directory |
 .\.venv\Scripts\python.exe scripts\verify_bundle.py $bundle.FullName
 ~~~
 
-独立校验结果应包含 9 个已验证项目、Apple/vivo 配对信息和 H.264/AAC 视频信息。
+独立校验结果应包含配对标识、封面时刻、静图格式与尺寸、iOS 系统级校验结果和 H.264/AAC 视频信息。
 
 ## Windows 构建
 

@@ -28,6 +28,15 @@ def photos_import_supported() -> bool:
     return sys.platform == "darwin" and helper_path().is_file()
 
 
+def photos_validate_supported() -> bool:
+    """系统级配对校验是否可用。
+
+    ``check`` 只用 PHLivePhoto 在内存里判断配对，不碰照片资料库，
+    因此不会触发授权弹窗，可以安全地在每次转换后自动跑一次。
+    """
+    return sys.platform == "darwin" and helper_path().is_file()
+
+
 def _parse_result(stdout: str, stderr: str, returncode: int) -> dict[str, object]:
     lines = [line for line in stdout.strip().splitlines() if line.strip()]
     payload: object = None
@@ -81,19 +90,43 @@ def import_live_photo(
     """Import a still + paired movie as one Live Photo. Returns the Photos asset identifier."""
     photo = Path(photo)
     video = Path(video)
-    if photo.suffix.lower() not in {".jpg", ".jpeg"}:
-        raise PhotoImportError("Live Photo 静图必须是 JPEG")
+    if photo.suffix.lower() not in {".jpg", ".jpeg", ".heic", ".heif"}:
+        raise PhotoImportError("Live Photo 静图必须是 JPEG 或 HEIC")
     if video.suffix.lower() != ".mov":
         raise PhotoImportError("Live Photo 动态部分必须是 MOV")
     if photo.stem != video.stem:
-        raise PhotoImportError("Live Photo 的 JPG 与 MOV 必须同名")
+        raise PhotoImportError("Live Photo 的静图与 MOV 必须同名")
     if not photo.is_file() or not video.is_file():
-        raise PhotoImportError("Live Photo 的 JPG 或 MOV 不存在")
+        raise PhotoImportError("Live Photo 的静图或 MOV 不存在")
     payload = _run_helper(
         ["import", str(photo.resolve()), str(video.resolve())],
         timeout=timeout,
     )
     return str(payload.get("identifier") or "")
+
+
+def open_photos_app(*, timeout: float = 30.0) -> None:
+    """Bring the macOS Photos app to the foreground."""
+    if sys.platform != "darwin":
+        raise PhotoImportError("打开 Mac「照片」仅支持 macOS")
+    try:
+        completed = subprocess.run(
+            ["/usr/bin/open", "-b", "com.apple.Photos"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PhotoImportError("打开 Mac「照片」超时") from exc
+    except OSError as exc:
+        raise PhotoImportError(f"无法打开 Mac「照片」：{exc}") from exc
+    if completed.returncode != 0:
+        detail = completed.stderr.strip() or completed.stdout.strip()
+        detail = detail or f"退出代码 {completed.returncode}"
+        raise PhotoImportError(f"无法打开 Mac「照片」：{detail}")
 
 
 def photos_import_status(*, timeout: float = 30.0) -> str:

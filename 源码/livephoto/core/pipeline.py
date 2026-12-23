@@ -12,35 +12,68 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .android import create_motion_photo, inspect_motion_photo
-from .apple import inspect_live_jpeg, inspect_live_mov, write_live_jpeg, write_live_mov
+from .apple import inspect_live_mov, inspect_live_still, write_live_jpeg, write_live_mov
+from .apple_pvt import pvt_directory_name, write_pvt
+from .apple_wallpaper import write_wallpaper_mov
+from .capture import format_quicktime_datetime, parse_creation_time
+from .heic import heic_supported, write_heic_still
+from .macos_photos import photos_validate_supported, validate_live_photo_pair
 from .models import (
+    MAX_OUTPUT_BYTES,
     OUTPUT_FPS,
-    TARGET_ORDER,
     ConversionOptions,
     OutputBundle,
     OutputFile,
     VideoInfo,
-    frame_safe_cover_time,
+    cover_frame_index,
+    cover_is_wallpaper_safe,
 )
-from .naming import safe_stem, unique_bundle_dir, vivo_pair_stem
+from .naming import safe_stem, unique_bundle_dir
 from .probe import probe_video
 from .tools import Toolchain
 from .transcode import (
     ConversionCancelled,
+    TranscodeError,
     build_cover_command,
+    build_cover_image_command,
+    build_long_exposure_command,
     build_transcode_command,
+    build_video_filter,
+    build_wallpaper_transcode_command,
     run_ffmpeg,
-)
-from .vivo import (
-    cover_frame_index,
-    generate_live_photo_id,
-    verify_vivo_pair,
-    write_vivo_live_photo,
 )
 
 
 ProgressCallback = Callable[[int, str], None]
+
+# 写临时文件时至少要预留的空间，避免写到一半磁盘满了。
+SPACE_RESERVE_BYTES = 100 * 1024 * 1024
+
+# 写入 MOV 的软件标识，让成品看起来像由这个工具生成。
+SOFTWARE_NAME = "Video to Live Photo"
+
+# 锁屏动态壁纸档的固定参数。
+# iOS 对壁纸有分辨率上限（社区实测约 1080p），画幅按竖屏 9:16 走。
+WALLPAPER_WIDTH = 1080
+WALLPAPER_HEIGHT = 1920
+# 主照片固定在第 30 帧（0.5 秒处，即 1 秒片段的正中间）。
+WALLPAPER_COVER_FRAME = 30
+
+
+def _ensure_free_space(output_dir: Path, source: Path) -> None:
+    """转码前检查输出目录的空间，避免写到一半失败留下半组文件。"""
+    try:
+        usage = shutil.disk_usage(output_dir if output_dir.exists() else output_dir.parent)
+    except OSError:
+        return
+    try:
+        needed = source.stat().st_size
+    except OSError:
+        needed = 0
+    if usage.free < needed + SPACE_RESERVE_BYTES:
+        raise ValueError(
+            "输出目录所在磁盘空间不足，请清理空间后重试"
+        )
 
 
 def _sha256(path: Path) -> str:
@@ -51,85 +84,63 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-TARGET_ROLES = {
-    "iphone": ("iphone_photo", "iphone_video"),
-    "android": ("android_motion_photo",),
-    "vivo": ("vivo_live_photo_image", "vivo_live_photo_video"),
-    "windows": ("windows_photo", "windows_video"),
-}
+# 成品里的角色名。整套产物就是 Apple 实况照片的配对资源。
+TARGET_ROLES = ("iphone_photo", "iphone_video")
 
 
-def _output_paths(root: Path, stem: str, vivo_stem: str) -> dict[str, Path]:
+def _output_paths(root: Path, stem: str, heic: bool) -> dict[str, Path]:
+    """成品文件名。
+
+    HEIC 是 iPhone 相机的原生静图格式，同画质体积约为 JPEG 的三分之一。
+    选 HEIC 时静图用 ``.heic`` 扩展名，视频仍为 ``.mov``（两者必须同名配对）。
+    """
+    still = "heic" if heic else "jpg"
     return {
-        "iphone_photo": root / f"{stem}.jpg",
+        "iphone_photo": root / f"{stem}.{still}",
         "iphone_video": root / f"{stem}.mov",
-        "android_motion_photo": root / f"{stem}MP.jpg",
-        "vivo_live_photo_image": root / f"{vivo_stem}.jpg",
-        "vivo_live_photo_video": root / f"{vivo_stem}.mp4",
-        "windows_photo": root / f"{stem}_Windows封面.jpg",
-        "windows_video": root / f"{stem}_Windows.mp4",
+        "long_exposure": root / f"{stem}_长曝光.jpg",
+        "wallpaper_photo": root / f"{stem}_锁屏壁纸.{still}",
+        "wallpaper_video": root / f"{stem}_锁屏壁纸.mov",
     }
 
 
 def _verify_outputs(
     paths: Mapping[str, Path],
-    targets: frozenset[str],
     asset_id: str | None,
-    vivo_id: str | None,
 ) -> None:
-    if "iphone" in targets:
-        jpeg_id = inspect_live_jpeg(paths["iphone_photo"])
-        mov_info = inspect_live_mov(paths["iphone_video"])
-        if jpeg_id != asset_id or mov_info.asset_id != asset_id:
-            raise ValueError("iPhone 配对文件的资产标识不一致")
-        if mov_info.sample_value != -1:
-            raise ValueError("iPhone MOV 的封面定时样本无效")
-    if "android" in targets:
-        inspect_motion_photo(paths["android_motion_photo"])
-    if "vivo" in targets:
-        vivo_info = verify_vivo_pair(
-            paths["vivo_live_photo_image"], paths["vivo_live_photo_video"]
-        )
-        if vivo_info.live_photo_id != vivo_id:
-            raise ValueError("vivo/iQOO 配对文件的资产标识不一致")
+    jpeg_id = inspect_live_still(paths["iphone_photo"])
+    mov_info = inspect_live_mov(paths["iphone_video"])
+    if jpeg_id != asset_id or mov_info.asset_id != asset_id:
+        raise ValueError("配对文件的资产标识不一致")
+    if mov_info.sample_value != -1:
+        raise ValueError("MOV 的封面定时样本无效")
 
 
-def _instructions(stem: str, vivo_stem: str, targets: frozenset[str]) -> str:
-    sections = [f"{stem} 动态照片成品\n============================\n"]
-    if "iphone" in targets:
-        sections.append(
-            f"""iPhone / iPad
+def _instructions(stem: str) -> str:
+    sections = [f"{stem} 实况照片成品\n============================\n"]
+    sections.append(
+        f"""iPhone / iPad
 -------------
-同时传输 `{stem}.jpg` 和 `{stem}.mov`，两者必须保持相同主文件名。
-推荐通过 iCloud 照片、PhotoSync 或电脑端照片导入工具一次选择这两个文件。
-若某个聊天软件只发送了其中一个文件，Live 效果会丢失，请重新传输完整配对。
+本目录里的 `{stem}.jpg` 和 `{stem}.mov` 是一对**配对资源**，靠内部的内容标识绑定。
+它们不是两个可以分开传输的普通文件——分开传或用普通文件传输，iOS 只会得到
+一张静态照片加一个普通视频，Live 效果会直接丢失。
+
+正确的传递方式（按推荐顺序）：
+
+1. macOS：工具会把这一对资源直接写成「照片」里的一张实况照片。
+   在「照片」里选中那张带 LIVE 标志的照片 → 共享 → 隔空投送，或用 iCloud 照片同步到 iPhone。
+   这样过去的是一整张实况照片，iPhone 收到就是 LIVE。
+
+2. 任意系统：把 `{stem}.pvt` 这个**整个文件夹**传给 iPhone。
+   .pvt 是 Apple 自己的配对资产包，iOS 收到后会自动组装成一张实况照片。
+   必须传整个文件夹，并选择「照片」接收；只传里面那两个文件不会配对。
+
+3. 第三方导入工具：把同名 JPG 和 MOV **一起**交给能识别配对的工具
+   （例如 PhotoSync、Imyfone 之类），由它们按配对语义导入。
+
+不要用聊天软件、网盘或访达直接隔空投送这两个文件，它们不会配对。
 """
-        )
-    if "android" in targets:
-        sections.append(
-            f"""标准 Android / Google Photos
----------------------------
-传输 `{stem}MP.jpg` 到手机的 DCIM/Camera 目录，再用支持 Motion Photo 的系统相册或 Google Photos 打开。
-这是单文件 Motion Photo，不要与 vivo/iQOO 双文件混用。
-"""
-        )
-    if "vivo" in targets:
-        sections.append(
-            f"""vivo/iQOO OriginOS
-------------------
-同时复制 `{vivo_stem}.jpg` 和 `{vivo_stem}.mp4` 到手机内部存储的 DCIM/Camera 目录。
-这两个文件必须放在一起并保持完全相同的主文件名，不能只复制一个，也不要改名。
-推荐使用 USB 文件传输；微信、QQ 等聊天软件可能改写图片或丢失配对信息。
-复制完成后等待系统扫描，再重新打开 OriginOS 相册并长按照片播放；必要时重启相册。
-"""
-        )
-    if "windows" in targets:
-        sections.append(
-            f"""Windows
--------
-用系统“照片”打开 `{stem}_Windows封面.jpg` 查看封面；双击 `{stem}_Windows.mp4` 播放动态内容。
-"""
-        )
+    )
     sections.append(
         """隐私说明
 --------
@@ -148,18 +159,57 @@ class Converter:
         ffmpeg_fn: Callable[..., None] = run_ffmpeg,
         apple_jpeg_fn: Callable[..., None] = write_live_jpeg,
         apple_mov_fn: Callable[..., None] = write_live_mov,
-        motion_fn: Callable[..., None] = create_motion_photo,
-        vivo_fn: Callable[..., object] = write_vivo_live_photo,
+        wallpaper_fn: Callable[..., None] = write_wallpaper_mov,
         verify_fn: Callable[..., None] = _verify_outputs,
+        photos_validate_fn: Callable[[Path, Path], str] | None = None,
     ) -> None:
         self.toolchain = toolchain
         self.probe_fn = probe_fn
         self.ffmpeg_fn = ffmpeg_fn
         self.apple_jpeg_fn = apple_jpeg_fn
         self.apple_mov_fn = apple_mov_fn
-        self.motion_fn = motion_fn
-        self.vivo_fn = vivo_fn
+        self.wallpaper_fn = wallpaper_fn
         self.verify_fn = verify_fn
+        self.photos_validate_fn = photos_validate_fn
+
+    def publish(self, bundle: OutputBundle) -> OutputBundle:
+        """把预览模式下留在临时目录里的成品发布到最终位置。"""
+        planned = bundle.planned_path
+        if not bundle.pending or planned is None:
+            return bundle
+        target = planned
+        if target.exists():
+            target = unique_bundle_dir(planned.parent, planned.stem)
+        try:
+            os.replace(bundle.directory, target)
+        except OSError as exc:
+            detail = exc.strerror or str(exc)
+            raise ValueError(f"无法保存成品目录：{target}（{detail}）") from exc
+        outputs = tuple(
+            OutputFile(item.role, target / item.path.name) for item in bundle.outputs
+        )
+        return OutputBundle(
+            target,
+            outputs,
+            target / bundle.manifest.name,
+            target / bundle.instructions.name,
+            bundle.warnings,
+            False,
+            None,
+        )
+
+    def discard(self, bundle: OutputBundle) -> None:
+        """丢弃预览模式下尚未发布的成品。"""
+        if bundle.pending:
+            shutil.rmtree(bundle.directory, ignore_errors=True)
+
+    def _system_validator(self) -> Callable[[Path, Path], str] | None:
+        """返回可用于系统级配对校验的函数，没有则返回 None。"""
+        if self.photos_validate_fn is not None:
+            return self.photos_validate_fn
+        if photos_validate_supported():
+            return validate_live_photo_pair
+        return None
 
     def convert(
         self,
@@ -186,6 +236,7 @@ class Converter:
         report(0, "探测视频")
         info = self.probe_fn(options.input_path, self.toolchain)
         options.validate(info.duration)
+        _ensure_free_space(options.output_dir, options.input_path)
         check_cancel()
 
         if options.output_dir.exists() and not options.output_dir.is_dir():
@@ -211,92 +262,241 @@ class Converter:
             raise ValueError(
                 f"无法在输出目录创建临时文件：{options.output_dir}（{detail}）"
             ) from exc
-        vivo_stem = vivo_pair_stem()
-        paths = _output_paths(temp_dir, stem, vivo_stem)
+        use_heic = options.heic and heic_supported()
+        paths = _output_paths(temp_dir, stem, use_heic)
         common_video = temp_dir / ".common.mp4"
-        common_photo = temp_dir / ".common.jpg"
-        asset_id = str(uuid.uuid4()).upper() if "iphone" in options.targets else None
-        vivo_id = generate_live_photo_id() if "vivo" in options.targets else None
+        common_frame = temp_dir / ".common.png"
+        common_jpeg = temp_dir / ".common.jpg"
+        asset_id = str(uuid.uuid4()).upper()
+        captured_at = parse_creation_time(info.creation_time)
+        location = info.location
 
         try:
             report(5, "生成共用兼容视频")
-            self.ffmpeg_fn(
-                build_transcode_command(options, info, self.toolchain, common_video),
-                options.duration,
-                progress=lambda fraction: report(5 + fraction * 45, "生成共用兼容视频"),
-                cancel=cancel,
+            transcode_progress = lambda fraction: report(  # noqa: E731
+                5 + fraction * 45, "生成共用兼容视频"
             )
+            try:
+                self.ffmpeg_fn(
+                    build_transcode_command(
+                        options,
+                        info,
+                        self.toolchain,
+                        common_video,
+                        hwaccel=self.toolchain.hwaccel,
+                    ),
+                    options.duration,
+                    progress=transcode_progress,
+                    cancel=cancel,
+                )
+            except TranscodeError:
+                if not self.toolchain.hwaccel:
+                    raise
+                report(6, "硬件解码失败，改用软件解码")
+                self.ffmpeg_fn(
+                    build_transcode_command(
+                        options, info, self.toolchain, common_video
+                    ),
+                    options.duration,
+                    progress=transcode_progress,
+                    cancel=cancel,
+                )
             check_cancel()
 
-            report(50, "提取共用封面")
-            self.ffmpeg_fn(
-                build_cover_command(options, self.toolchain, common_photo),
-                1.0,
-                progress=lambda fraction: report(50 + fraction * 15, "提取共用封面"),
-                cancel=cancel,
-            )
-            check_cancel()
-
-            safe_cover = frame_safe_cover_time(
+            frame_index = cover_frame_index(
                 options.start_time, options.duration, options.cover_time
             )
-            relative_cover = safe_cover - options.start_time
+            still_time = frame_index / OUTPUT_FPS
+
+            report(50, "提取共用封面")
+            if options.cover_image is not None:
+                self.ffmpeg_fn(
+                    build_cover_image_command(
+                        self.toolchain,
+                        options.cover_image,
+                        build_video_filter(options.aspect, info),
+                        common_frame,
+                    ),
+                    1.0,
+                    progress=lambda fraction: report(50 + fraction * 15, "处理自定义封面"),
+                    cancel=cancel,
+                )
+            else:
+                self.ffmpeg_fn(
+                    build_cover_command(
+                        self.toolchain, common_video, frame_index, common_frame
+                    ),
+                    1.0,
+                    progress=lambda fraction: report(50 + fraction * 15, "提取共用封面"),
+                    cancel=cancel,
+                )
+            check_cancel()
+
+            if common_video.stat().st_size > MAX_OUTPUT_BYTES:
+                raise ValueError(
+                    f"片段太长，成品超过 {MAX_OUTPUT_BYTES // 1024 // 1024} MiB，"
+                    "请缩短片段或降低画质档位"
+                )
+
             selected_paths: dict[str, Path] = {}
-            selected_targets = [
-                target for target in TARGET_ORDER if target in options.targets
-            ]
-            package_step = 23 / len(selected_targets)
-            for index, target in enumerate(selected_targets):
-                stage_start = 65 + package_step * index
-                if target == "iphone":
-                    report(stage_start, "封装 iPhone Live Photo")
-                    assert asset_id is not None
-                    self.apple_jpeg_fn(common_photo, paths["iphone_photo"], asset_id)
-                    self.apple_mov_fn(
+            if options.long_exposure:
+                report(62, "生成长曝光照片")
+                self.ffmpeg_fn(
+                    build_long_exposure_command(
+                        self.toolchain,
                         common_video,
-                        paths["iphone_video"],
-                        asset_id,
-                        relative_cover,
-                        options.duration,
-                    )
-                elif target == "android":
-                    report(stage_start, "封装 Android Motion Photo")
-                    self.motion_fn(
-                        common_photo,
-                        common_video,
-                        paths["android_motion_photo"],
-                        round(relative_cover * 1_000_000),
-                    )
-                elif target == "vivo":
-                    report(stage_start, "封装 vivo/iQOO OriginOS 动态照片")
-                    assert vivo_id is not None
-                    self.vivo_fn(
-                        common_photo,
-                        common_video,
-                        paths["vivo_live_photo_image"],
-                        paths["vivo_live_photo_video"],
-                        live_photo_id=vivo_id,
-                        image_time=cover_frame_index(
-                            relative_cover, OUTPUT_FPS, options.duration
+                        max(2, round(options.duration * OUTPUT_FPS)),
+                        paths["long_exposure"],
+                    ),
+                    options.duration,
+                    progress=lambda fraction: report(62 + fraction * 3, "生成长曝光照片"),
+                    cancel=cancel,
+                )
+                selected_paths["long_exposure"] = paths["long_exposure"]
+                check_cancel()
+            report(65, "封装实况照片")
+            self.apple_jpeg_fn(
+                common_frame,
+                common_jpeg,
+                asset_id,
+                captured_at=captured_at,
+                model=info.model,
+                location=location,
+            )
+            if use_heic:
+                # HEIC 转换保留 EXIF，MakerNote 与内容标识都活下来。
+                write_heic_still(common_jpeg, paths["iphone_photo"])
+            else:
+                shutil.copy2(common_jpeg, paths["iphone_photo"])
+            self.apple_mov_fn(
+                common_video,
+                paths["iphone_video"],
+                asset_id,
+                still_time,
+                options.duration,
+                make=info.make or "Apple",
+                model=info.model or "Video to Live Photo",
+                software=SOFTWARE_NAME,
+                created_at=format_quicktime_datetime(captured_at),
+            )
+            for role in TARGET_ROLES:
+                selected_paths[role] = paths[role]
+            check_cancel()
+
+            # --- 可选的锁屏动态壁纸档 ---
+            # 这是一套独立的产物：1080x1920 / 60fps / HEVC(hvc1)，
+            # 带 live-photo-info 与 still-image-transform 两条元数据轨。
+            # 主照片固定落在片段正中——iOS 判定壁纸动画时要求前后都有动态。
+            if options.lock_screen_wallpaper:
+                report(72, "生成锁屏动态壁纸档")
+                wallpaper_video = temp_dir / ".wallpaper.mp4"
+                wallpaper_frame = temp_dir / ".wallpaper.png"
+                wallpaper_asset_id = str(uuid.uuid4()).upper()
+                try:
+                    self.ffmpeg_fn(
+                        build_wallpaper_transcode_command(
+                            options,
+                            info,
+                            self.toolchain,
+                            wallpaper_video,
+                            width=WALLPAPER_WIDTH,
+                            height=WALLPAPER_HEIGHT,
                         ),
+                        options.duration,
+                        progress=lambda fraction: report(
+                            72 + fraction * 8, "生成锁屏动态壁纸档"
+                        ),
+                        cancel=cancel,
                     )
-                else:
-                    report(stage_start, "准备 Windows 兼容文件")
-                    shutil.copy2(common_photo, paths["windows_photo"])
-                    shutil.copy2(common_video, paths["windows_video"])
-                for role in TARGET_ROLES[target]:
-                    selected_paths[role] = paths[role]
+                    check_cancel()
+                    # 封面取正中间那一帧（0.5 秒处），与 iOS 的要求一致。
+                    self.ffmpeg_fn(
+                        build_cover_command(
+                            self.toolchain,
+                            wallpaper_video,
+                            WALLPAPER_COVER_FRAME,
+                            wallpaper_frame,
+                        ),
+                        1.0,
+                        progress=lambda fraction: report(
+                            80 + fraction * 3, "提取壁纸档封面"
+                        ),
+                        cancel=cancel,
+                    )
+                    check_cancel()
+                    self.apple_jpeg_fn(
+                        wallpaper_frame,
+                        common_jpeg,
+                        wallpaper_asset_id,
+                        captured_at=captured_at,
+                        model=info.model,
+                        location=location,
+                    )
+                    wallpaper_jpeg = temp_dir / ".wallpaper.jpg"
+                    shutil.copy2(common_jpeg, wallpaper_jpeg)
+                    if use_heic:
+                        write_heic_still(
+                            wallpaper_jpeg, paths["wallpaper_photo"]
+                        )
+                        wallpaper_jpeg.unlink(missing_ok=True)
+                    else:
+                        shutil.copy2(wallpaper_jpeg, paths["wallpaper_photo"])
+                        wallpaper_jpeg.unlink(missing_ok=True)
+                    self.wallpaper_fn(
+                        wallpaper_video,
+                        paths["wallpaper_video"],
+                        wallpaper_asset_id,
+                        WALLPAPER_WIDTH,
+                        WALLPAPER_HEIGHT,
+                        make=info.make or "Apple",
+                        model=info.model or "Video to Live Photo",
+                        software=SOFTWARE_NAME,
+                        created_at=format_quicktime_datetime(captured_at),
+                    )
+                    selected_paths["wallpaper_photo"] = paths["wallpaper_photo"]
+                    selected_paths["wallpaper_video"] = paths["wallpaper_video"]
+                finally:
+                    wallpaper_video.unlink(missing_ok=True)
+                    wallpaper_frame.unlink(missing_ok=True)
                 check_cancel()
 
             report(90, "校验输出文件")
-            self.verify_fn(selected_paths, options.targets, asset_id, vivo_id)
-            common_photo.unlink(missing_ok=True)
+            self.verify_fn(selected_paths, asset_id)
+
+            warnings: list[str] = []
+            if not cover_is_wallpaper_safe(
+                options.start_time, options.duration, options.cover_time
+            ):
+                warnings.append(
+                    "主照片靠近片段边缘，设为 iOS 锁屏动态壁纸时可能提示"
+                    "「动态效果不可用」。把封面移到片段中间三分之一可解决。"
+                )
+            pvt_paths: list[Path] = []
+            ios_check = "skipped"
+            validator = self._system_validator()
+            if validator is not None:
+                ios_check = "passed"
+                try:
+                    validator(selected_paths["iphone_photo"], selected_paths["iphone_video"])
+                except Exception as exc:
+                    ios_check = "failed"
+                    warnings.append(f"iOS 系统级校验未通过：{exc}")
+
+            pvt_dir = write_pvt(
+                temp_dir / pvt_directory_name(stem),
+                selected_paths["iphone_photo"],
+                selected_paths["iphone_video"],
+            )
+            pvt_paths.append(pvt_dir)
+
+            common_frame.unlink(missing_ok=True)
+            common_jpeg.unlink(missing_ok=True)
             common_video.unlink(missing_ok=True)
             check_cancel()
 
             instructions_path = temp_dir / "使用说明.txt"
             instructions_path.write_text(
-                _instructions(stem, vivo_stem, options.targets), encoding="utf-8"
+                _instructions(stem), encoding="utf-8"
             )
             roles = list(selected_paths.items()) + [("instructions", instructions_path)]
             manifest = {
@@ -304,9 +504,9 @@ class Converter:
                 "generated_at": datetime.now(timezone.utc).isoformat(),
                 "source_name": options.input_path.name,
                 "segment_label": options.segment_label,
-                "targets": selected_targets,
+                "target": "apple-live-photo",
                 "asset_id": asset_id,
-                "vivo_live_photo_id": vivo_id,
+                "still_format": "heic" if use_heic else "jpeg",
                 "options": {
                     "start_time": options.start_time,
                     "duration": options.duration,
@@ -321,6 +521,12 @@ class Converter:
                     "fps": info.fps,
                     "has_audio": info.has_audio,
                 },
+                "verification": {
+                    "cover_frame": frame_index,
+                    "ios_system_check": ios_check,
+                    "warnings": warnings,
+                },
+                "pvt_package": pvt_paths[0].name if pvt_paths else "",
                 "files": [
                     {
                         "role": role,
@@ -339,6 +545,22 @@ class Converter:
 
             if final_dir.exists():
                 final_dir = unique_bundle_dir(options.output_dir, directory_stem)
+            if options.defer_publish:
+                # 预览模式：先留在临时目录，用户确认后再发布。
+                pending_dir = temp_dir
+                outputs = tuple(
+                    OutputFile(role, pending_dir / path.name)
+                    for role, path in selected_paths.items()
+                )
+                return OutputBundle(
+                    pending_dir,
+                    outputs,
+                    pending_dir / manifest_path.name,
+                    pending_dir / instructions_path.name,
+                    tuple(warnings),
+                    True,
+                    final_dir,
+                )
             try:
                 os.replace(temp_dir, final_dir)
             except OSError as exc:
@@ -356,6 +578,7 @@ class Converter:
                 outputs,
                 final_dir / manifest_path.name,
                 final_dir / instructions_path.name,
+                tuple(warnings),
             )
         except BaseException:
             shutil.rmtree(temp_dir, ignore_errors=True)

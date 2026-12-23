@@ -13,7 +13,8 @@ from livephoto.qt_compat import prepare_qt_runtime
 prepare_qt_runtime()
 
 from PySide6.QtCore import QEventLoop, QTimer, Qt
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 from livephoto.core.models import OutputBundle, OutputFile, VideoInfo
 from livephoto.ui.main_window import MainWindow
@@ -48,9 +49,11 @@ def test_main_window_contains_beginner_workflow_controls(app):
     assert window.segment_list.count() == 1
     assert window.segment_list.currentRow() == 0
     assert window.remove_segment_button.isEnabled() is False
-    assert set(window.target_checks) == {"iphone", "android", "vivo", "windows"}
-    assert all(not box.isChecked() for box in window.target_checks.values())
-    assert window.convert_button.text() == "生成所选设备的 Live 图"
+    assert set(window.target_checks) == {"heic", "jpeg"}
+    # 默认用 HEIC：iPhone 相机原生格式。
+    assert window.target_checks["heic"].isChecked() is True
+    assert window.target_checks["jpeg"].isChecked() is False
+    assert window.convert_button.text() == "生成实况照片"
     assert window.convert_button.isEnabled() is False
     assert window.progress_bar.value() == 0
     assert window.open_folder_button.isEnabled() is False
@@ -79,9 +82,60 @@ def test_video_info_updates_ranges_and_enables_conversion(app, tmp_path: Path):
     assert window.start_spin.maximum() == 5.0
     assert window.cover_spin.minimum() == 0.0
     assert window.cover_spin.maximum() == 3.0
-    assert window.convert_button.isEnabled() is False
-    window.target_checks["vivo"].setChecked(True)
+    # 视频与保存位置都就绪后可以开始转换。
     assert window.convert_button.isEnabled() is True
+    # 清空保存位置就不能开始了。
+    window.output_edit.setText("")
+    assert window.convert_button.isEnabled() is False
+    window.close()
+
+
+def test_landing_focuses_on_import_then_reveals_editor(app, tmp_path: Path):
+    window = MainWindow()
+    assert window.trim_card.isHidden()
+    assert window.target_card.isHidden()
+    assert not window.welcome_strip.isHidden()
+
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 29.97, True))
+
+    assert not window.trim_card.isHidden()
+    assert not window.target_card.isHidden()
+    assert window.welcome_strip.isHidden()
+    assert window.summary_input_label.text() == "input.mp4"
+    assert window.summary_targets_label.text() == "HEIC"
+    assert window.summary_segments_label.text() == "1 个片段 · 3.00 秒"
+    window.target_checks["jpeg"].setChecked(True)
+    window.target_checks["heic"].setChecked(False)
+    assert window.summary_targets_label.text() == "JPEG"
+    window.close()
+
+
+def test_drop_area_click_and_target_tile_click_work(app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        QFileDialog,
+        "getOpenFileName",
+        lambda *_args, **_kwargs: (calls.append(True), ("", ""))[1],
+    )
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+
+    QTest.mouseClick(window.drop_area, Qt.MouseButton.LeftButton)
+    assert calls == [True]
+
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    app.processEvents()
+    tile = window.target_tiles["jpeg"]
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+    assert tile.check.isChecked() is True
+    assert window.summary_targets_label.text() == "HEIC、JPEG"
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+    assert tile.check.isChecked() is False
     window.close()
 
 
@@ -106,9 +160,12 @@ def test_async_video_probe_keeps_worker_alive_until_result(
         loop.exec()
 
         assert window._video_info == expected
-        assert window.convert_button.isEnabled() is False
-        window.target_checks["vivo"].setChecked(True)
+        # 选中视频后会自动填上默认的成品目录，可以直接开始转换。
+        assert window.output_edit.text().strip() != ""
         assert window.convert_button.isEnabled() is True
+        # 清空保存位置就不能开始了。
+        window.output_edit.setText("")
+        assert window.convert_button.isEnabled() is False
     finally:
         if window._probe_thread and window._probe_thread.isRunning():
             window._probe_thread.quit()
@@ -171,15 +228,13 @@ def test_conversion_options_include_every_segment_and_selected_target(app, tmp_p
     window.input_edit.setText(str(source))
     window.output_edit.setText(str(tmp_path / "out"))
     window.apply_video_info(VideoInfo(20.0, 1920, 1080, 30.0, True))
-    window.target_checks["vivo"].setChecked(True)
-    window.target_checks["windows"].setChecked(True)
     window.add_segment()
 
     options = window._build_conversion_options()
 
     assert len(options) == 2
     assert [item.segment_label for item in options] == ["片段01", "片段02"]
-    assert all(item.targets == frozenset({"vivo", "windows"}) for item in options)
+    assert all(item.heic is True for item in options)
     assert all(item.output_dir == tmp_path / "out" for item in options)
     window.close()
 
@@ -361,6 +416,13 @@ def test_batch_conversion_worker_cancel_stops_remaining_segments(tmp_path: Path)
 def test_import_photos_checkbox_defaults_to_platform(app):
     window = MainWindow()
     assert window.import_photos_check.isChecked() is (sys.platform == "darwin")
+    assert window.open_photos_check.isChecked() is (sys.platform == "darwin")
+    assert window.open_photos_check.isEnabled() is (sys.platform == "darwin")
+    if sys.platform == "darwin":
+        window.import_photos_check.setChecked(False)
+        assert window.open_photos_check.isEnabled() is False
+        window.import_photos_check.setChecked(True)
+        assert window.open_photos_check.isEnabled() is True
     window.close()
 
 
@@ -381,11 +443,16 @@ def test_completed_conversion_imports_iphone_pair_into_photos(
         tmp_path / "使用说明.txt",
     )
     imported = []
+    opened = []
     messages = []
     monkeypatch.setattr(
         "livephoto.ui.main_window.import_live_photo",
         lambda photo_path, video_path: imported.append((photo_path, video_path))
         or "photos-asset-1",
+    )
+    monkeypatch.setattr(
+        "livephoto.ui.main_window.open_photos_app",
+        lambda: opened.append(True),
     )
     monkeypatch.setattr(
         "livephoto.ui.main_window.QMessageBox.information",
@@ -398,6 +465,15 @@ def test_completed_conversion_imports_iphone_pair_into_photos(
     window._on_completed((bundle,))
 
     assert imported == [(photo, video)]
+    assert opened == [True]
     assert "已导入 Mac「照片」" in window.log_edit.toPlainText()
+    assert "已打开 Mac「照片」" in window.log_edit.toPlainText()
     assert messages == ["shown"]
+
+    opened.clear()
+    window.open_photos_check.setChecked(False)
+    window._on_completed((bundle,))
+
+    assert imported == [(photo, video), (photo, video)]
+    assert opened == []
     window.close()

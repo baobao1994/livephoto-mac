@@ -7,7 +7,12 @@ import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from .models import OUTPUT_FPS, ConversionOptions, VideoInfo, frame_safe_cover_time
+from .models import (
+    OUTPUT_FPS,
+    ConversionOptions,
+    VideoInfo,
+    aspect_target_size,
+)
 from .tools import Toolchain
 
 
@@ -20,9 +25,23 @@ QUALITY = {
 # 统一把非方形像素（SAR≠1）换算成方形像素：
 # - Live Photo 的静态 JPG 没有 SAR 概念，必须让两者显示比例一致；
 # - 用 if(eq(sar,0),1,sar) 兼容部分容器把 SAR 标为未知（0/1）的情况。
-SCALE_FILTER = (
+SQUARE_PIXELS = (
     "scale='trunc(iw*if(eq(sar,0),1,sar)/2)*2':'trunc(ih/2)*2',setsar=1"
 )
+
+
+def build_video_filter(aspect: str, info: VideoInfo) -> str:
+    """生成视频与封面共用的画面滤镜。
+
+    滤镜链固定为"缩放到目标尺寸 → 裁切 → 方形像素"。静图和动态部分必须用
+    同一条链、锁定到同一个尺寸，否则 iOS 会把静图拉伸变形——用户自带封面
+    的尺寸通常和视频完全不同，这条约束是必需的。
+    """
+    width, height = aspect_target_size(info.width, info.height, aspect, info.sar)
+    return (
+        f"scale={width}:{height}:flags=lanczos,"
+        f"crop={width}:{height},setsar=1"
+    )
 
 
 class TranscodeError(RuntimeError):
@@ -38,12 +57,18 @@ def build_transcode_command(
     info: VideoInfo,
     toolchain: Toolchain,
     output: Path,
+    *,
+    hwaccel: str | None = None,
 ) -> list[str]:
     preset, crf = QUALITY[options.quality]
     command = [
         str(toolchain.ffmpeg),
         "-hide_banner",
         "-y",
+    ]
+    if hwaccel:
+        command.extend(["-hwaccel", hwaccel])
+    command += [
         "-ss",
         f"{options.start_time:.6f}",
         "-i",
@@ -53,7 +78,7 @@ def build_transcode_command(
         "-map",
         "0:v:0",
         "-vf",
-        SCALE_FILTER,
+        build_video_filter(options.aspect, info),
         "-c:v",
         "libx264",
         "-preset",
@@ -93,28 +118,166 @@ def build_transcode_command(
     return command
 
 
-def build_cover_command(
+def build_wallpaper_transcode_command(
     options: ConversionOptions,
+    info: VideoInfo,
     toolchain: Toolchain,
     output: Path,
+    *,
+    width: int,
+    height: int,
 ) -> list[str]:
-    cover_time = frame_safe_cover_time(
-        options.start_time, options.duration, options.cover_time
-    )
-    return [
+    """生成锁屏动态壁纸档的视频。
+
+    与普通档位的差别：
+
+    - **HEVC(hvc1)** 编码。Apple 认 ``hvc1`` 这个 sample entry，
+      ``hev1`` 不行。
+    - **60fps**，且固定输出 60 帧。锁屏壁纸的配方按 60 帧写死了
+      时间戳表（59 帧 × 10 ticks + 1 帧 × 30 ticks），帧数变了
+      就对不上。
+    - **1080×1920 竖屏**，符合锁屏壁纸的画幅。
+    """
+    # 延迟导入，避免 apple_wallpaper ← apple ← transcode 的循环依赖。
+    from .apple_wallpaper import WALLPAPER_FRAME_COUNT, WALLPAPER_FPS
+
+    command = [
         str(toolchain.ffmpeg),
         "-hide_banner",
         "-y",
         "-ss",
-        f"{cover_time:.6f}",
+        f"{options.start_time:.6f}",
         "-i",
         str(options.input_path),
+        "-t",
+        f"{options.duration:.6f}",
+        "-map",
+        "0:v:0",
+        "-vf",
+        f"scale={width}:{height}:flags=lanczos,crop={width}:{height},setsar=1",
+        "-frames:v",
+        str(WALLPAPER_FRAME_COUNT),
+        "-c:v",
+        "libx265",
+        "-preset",
+        QUALITY[options.quality][0],
+        "-crf",
+        QUALITY[options.quality][1],
+        "-tag:v",
+        "hvc1",
+        # 必须关掉 B 帧：壁纸配方的时间戳表假设帧严格递增，
+        # 有 B 帧时解码顺序会乱，dts 报错。
+        "-bf",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        str(WALLPAPER_FPS),
+        "-an",
+        "-metadata:s:v:0",
+        "rotate=0",
+        "-f",
+        "mov",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        str(output),
+    ]
+    return command
+
+
+def build_cover_image_command(
+    toolchain: Toolchain,
+    image: Path,
+    video_filter: str,
+    output: Path,
+) -> list[str]:
+    """把用户指定的静态图片处理成与动态部分同样尺寸的封面。
+
+    复用视频那条滤镜链，保证静图和动态部分的比例完全一致；否则
+    iOS 会按视频尺寸拉伸静图，画面会变形。
+    """
+    return [
+        str(toolchain.ffmpeg),
+        "-hide_banner",
+        "-y",
+        "-i",
+        str(image),
+        "-vf",
+        video_filter,
         "-frames:v",
         "1",
+        "-update",
+        "1",
+        "-c:v",
+        "png",
+        str(output),
+    ]
+
+
+def build_long_exposure_command(
+    toolchain: Toolchain,
+    source_video: Path,
+    frame_count: int,
+    output: Path,
+) -> list[str]:
+    """把整段视频累积成一张长曝光照片。
+
+    ``tmix`` 是一个滑动窗口平均，窗口长度取满整段视频时，输出的最后一帧
+    就是全片的光影累积。这里刻意不加 ``-frames:v 1``——加上它只会拿到
+    还没积累够的第一帧；靠 ``image2`` 的 ``-update 1`` 持续覆盖同一个文件，
+    最后留下的才是累积结果。
+    """
+    if frame_count < 2:
+        raise ValueError("长曝光至少需要 2 帧")
+    return [
+        str(toolchain.ffmpeg),
+        "-hide_banner",
+        "-y",
+        "-i",
+        str(source_video),
         "-vf",
-        SCALE_FILTER,
+        f"tmix=frames={frame_count}",
+        "-f",
+        "image2",
+        "-update",
+        "1",
         "-q:v",
         "2",
+        str(output),
+    ]
+
+
+def build_cover_command(
+    toolchain: Toolchain,
+    source_video: Path,
+    frame_index: int,
+    output: Path,
+) -> list[str]:
+    """从转码后的片段里按帧号抽出封面。
+
+    封面必须取自最终视频本身。如果按时间另外回原视频 seek 一次，
+    源视频是非 30fps 或可变帧率时会解出不同的一帧，用户会看到
+    "封面画面"和"长按播放时定格的那一帧"对不上。
+
+    这里用 ``select=eq(n,N)`` 按帧号定位，与 still-image-time 共用
+    同一个帧号，天然对齐。输出 PNG 做无损中间态，由调用方做唯一一次
+    JPEG 编码。
+    """
+    return [
+        str(toolchain.ffmpeg),
+        "-hide_banner",
+        "-y",
+        "-i",
+        str(source_video),
+        "-vf",
+        f"select=eq(n\\,{frame_index})",
+        "-frames:v",
+        "1",
+        "-update",
+        "1",
+        "-c:v",
+        "png",
         str(output),
     ]
 

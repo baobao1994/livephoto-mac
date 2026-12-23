@@ -61,18 +61,10 @@ def test_repository_checker_can_run_directly():
     assert result.returncode == 0, result.stderr
 
 
-def test_verify_bundle_maps_targets_to_required_roles():
-    assert verifier.TARGET_ROLES == {
-        "iphone": {"iphone_photo", "iphone_video"},
-        "android": {"android_motion_photo"},
-        "vivo": {"vivo_live_photo_image", "vivo_live_photo_video"},
-        "windows": {"windows_photo", "windows_video"},
-    }
-    assert verifier.required_roles(["vivo", "windows"]) == {
-        "vivo_live_photo_image",
-        "vivo_live_photo_video",
-        "windows_photo",
-        "windows_video",
+def test_verify_bundle_requires_the_apple_pair_roles():
+    assert verifier.REQUIRED_ROLES == {
+        "iphone_photo",
+        "iphone_video",
         "instructions",
     }
 
@@ -81,10 +73,9 @@ def test_verify_bundle_rejects_path_traversal_in_manifest(tmp_path: Path):
     directory = tmp_path / "bundle"
     directory.mkdir()
     manifest = {
-        "targets": ["windows"],
         "files": [
-            {"role": "windows_photo", "name": "../evil.jpg", "size": 1, "sha256": "x"},
-            {"role": "windows_video", "name": "../evil.mp4", "size": 1, "sha256": "x"},
+            {"role": "iphone_photo", "name": "../evil.jpg", "size": 1, "sha256": "x"},
+            {"role": "iphone_video", "name": "../evil.mp4", "size": 1, "sha256": "x"},
             {"role": "instructions", "name": "../evil.txt", "size": 1, "sha256": "x"},
         ],
     }
@@ -100,10 +91,9 @@ def test_verify_bundle_rejects_duplicate_roles(tmp_path: Path):
     directory = tmp_path / "bundle"
     directory.mkdir()
     manifest = {
-        "targets": ["windows"],
         "files": [
-            {"role": "windows_photo", "name": "a.jpg", "size": 1, "sha256": "x"},
-            {"role": "windows_photo", "name": "b.jpg", "size": 1, "sha256": "x"},
+            {"role": "iphone_photo", "name": "a.jpg", "size": 1, "sha256": "x"},
+            {"role": "iphone_photo", "name": "b.jpg", "size": 1, "sha256": "x"},
         ],
     }
     (directory / "manifest.json").write_text(
@@ -118,7 +108,7 @@ def test_verify_bundle_requires_a_file_list(tmp_path: Path):
     directory = tmp_path / "bundle"
     directory.mkdir()
     (directory / "manifest.json").write_text(
-        json.dumps({"targets": ["windows"]}), encoding="utf-8"
+        json.dumps({"target": "apple-live-photo"}), encoding="utf-8"
     )
 
     with pytest.raises(ValueError, match="文件清单"):

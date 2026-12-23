@@ -116,7 +116,7 @@ if command == "status" {
 
 if command == "import" {
     guard args.count == 4 else {
-        emit(["ok": false, "error": "用法：livephoto-photoimport import <jpg> <mov>"])
+        emit(["ok": false, "error": "用法：livephoto-photoimport import <静图> <mov>"])
         exit(2)
     }
     let photo = URL(fileURLWithPath: args[2])
@@ -155,7 +155,7 @@ if command == "import" {
 
 if command == "check" {
     guard args.count == 4 else {
-        emit(["ok": false, "error": "用法：livephoto-photoimport check <jpg> <mov>"])
+        emit(["ok": false, "error": "用法：livephoto-photoimport check <静图> <mov>"])
         exit(2)
     }
     let photo = URL(fileURLWithPath: args[2])

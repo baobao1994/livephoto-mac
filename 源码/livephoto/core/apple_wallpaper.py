@@ -1,0 +1,554 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 杨振
+"""锁屏动态壁纸档位。
+
+iOS 17 起支持把实况照片设为锁屏壁纸，唤醒时自动播一次动画。
+但系统对这类文件有额外要求，普通实况照片不满足——所以这是一个独立的可选档位。
+
+## iOS 的判定条件
+
+1. **主照片必须落在片段中间**，前后各有足够动态。
+   主照片贴在片段首尾时，系统直接拒绝，提示「动态效果不可用」
+   （英文界面是 "Motion Not Available"）。
+2. **视频轨要有两条 mebx 元数据轨**：
+   - ``live-photo-info``：60 个样本，每个 144 字节；
+   - ``still-image-time`` + ``still-image-transform``：1 个样本，105 字节。
+   普通的实况照片只有 ``still-image-time`` 一条。
+3. **时间基统一为 600**，编辑列表用「空编辑」表达主照片位置。
+
+## 配方来源
+
+``live-photo-info`` 的样本字节取自 iOS 接受过的真实文件（中性样本，
+可原样复用）；主照片轨的样本结构与真机原生文件一致（105 字节、三条记录）。
+两段样本都由 Apple 的元数据轨机制加载，与具体的资产标识无关——
+配对标识走 ``moov/meta`` 的 ``content.identifier``，是另一条路径。
+
+## atom 解析约定
+
+本模块内部一律用**内容**（不含 box 头）传递 atom，子级的偏移也就相对内容；
+只有最外层用 ``atom(kind, content)`` 包回去时才加上头。
+"""
+from __future__ import annotations
+
+import struct
+from pathlib import Path
+
+from .apple import (
+    _canonical_asset_id,
+    _fullbox,
+    _movie_metadata,
+    _pascal,
+)
+from .iso_bmff import atom, parse_atoms
+
+
+# --- 配方常量 ---
+
+# 时间基。Apple 的实况照片用 600（1/600 秒）。
+WALLPAPER_TIMESCALE = 600
+
+# 锁屏壁纸固定 60fps、固定 60 帧（1 秒）。
+# 配方里的时间戳表是按 60 帧写死的，帧数变了就对不上。
+WALLPAPER_FPS = 60
+WALLPAPER_FRAME_COUNT = 60
+
+# 视频轨时长：59 帧 × 10 ticks + 1 帧 × 30 ticks = 620 ticks ≈ 1.033 秒。
+WALLPAPER_VIDEO_MDHD_DURATION = 620
+# 容器时长比视频略长（1.05 秒），这样末帧能完整显示。
+WALLPAPER_MVHD_DURATION = 630
+
+# 帧时间戳：前 59 帧各 10 ticks（1/60 秒），最后 1 帧 30 ticks。
+WALLPAPER_VIDEO_STTS = ((59, 10), (1, 30))
+
+# live-photo-info 轨：时间基 60000，60 个样本各 1000 ticks（1/60 秒）。
+INFO_TIMESCALE = 60_000
+INFO_SAMPLE_DELTA = 1_000
+INFO_SAMPLE_COUNT = 60
+INFO_SAMPLES_PER_CHUNK = 30
+# 空编辑 30 ticks ≈ 0.05 秒，让轨道在时间轴上略微前移。
+INFO_EMPTY_EDIT = 30
+
+# 主照片轨：空编辑 300 ticks = 0.5 秒，即主照片落在片段正中。
+STILL_EMPTY_EDIT = 300
+
+# 144 字节的 live-photo-info 样本。取自 iOS 接受过的真实文件，
+# 是中性样本（不含设备特有信息），可以原样复用。
+LIVE_PHOTO_INFO_SAMPLE = bytes.fromhex(
+    "000000900000000103000000bdc36d3ce3b5eb6d800000007b80ad425a2d6441"
+    "0a08cb3e7feea6bd79e9f63f000080400400ff00000000000000000000000000"
+    "000000000000000007000000525e873ee66e52bf1b2a6ac4d37862bf761ed23d"
+    "de3f8ec313f52f39b2f04439ff309dbf1a17f1ed1b070000206796ed1b070000"
+    "00000000000000000000000000000000"
+)
+
+# 主照片轨样本的变换矩阵：单位矩阵（9 个 double）。
+IDENTITY_MATRIX = bytes.fromhex(
+    "3ff0000000000000000000000000000000000000000000000000000000000000"
+    "3ff0000000000000000000000000000000000000000000000000000000000000"
+    "3ff0000000000000"
+)
+
+if len(LIVE_PHOTO_INFO_SAMPLE) != 144:
+    raise RuntimeError("live-photo-info 样本应为 144 字节")
+
+
+LIVE_PHOTO_INFO_KEY = b"com.apple.quicktime.live-photo-info"
+STILL_IMAGE_TIME_KEY = b"com.apple.quicktime.still-image-time"
+STILL_IMAGE_TRANSFORM_KEY = b"com.apple.quicktime.live-photo-still-image-transform"
+
+# mebx 键的数据类型：0=原始数据，0x41=有符号 8 位，0x53=变换矩阵。
+TYPE_RAW = 0
+TYPE_SINT8 = 0x41
+TYPE_TRANSFORM = 0x53
+
+
+def still_image_sample(width: int, height: int) -> bytes:
+    """构造主照片轨的样本（105 字节，与真机原生文件一致）。
+
+    三条记录：still-image-time（值 -1）、still-image-transform（单位矩阵）、
+    参考宽高（两个 float，告诉系统这段动态的原始画幅）。
+    """
+    record1 = struct.pack(">II", 9, 1) + b"\xff"
+    record2 = struct.pack(">II", 80, 2) + IDENTITY_MATRIX
+    record3 = struct.pack(">II", 16, 3) + struct.pack(
+        ">ff", float(width), float(height)
+    )
+    return record1 + record2 + record3
+
+
+# ------------------------------------------------------------------
+# atom 解析辅助（内容制）
+# ------------------------------------------------------------------
+
+
+def _children(content: bytes) -> list:
+    """列出一个 atom **内容**里的直接子级。"""
+    return parse_atoms(content, 0, len(content))
+
+
+def _replace_in_tree(content: bytes, kind: bytes, new: bytes) -> bytes:
+    """在内容里，把第一个 ``kind`` 换成 ``new``（含头的完整 atom）。"""
+    out = bytearray()
+    for child in _children(content):
+        if child.type == kind:
+            out += new
+            continue
+        out += content[child.start : child.end]
+    return bytes(out)
+
+
+def _replace_in_children(
+    parent: bytes, container: bytes, kind: bytes, new: bytes
+) -> bytes:
+    """把 ``parent`` 里名为 ``container`` 的子级里的 ``kind`` 换成 ``new``。
+
+    ``new`` 是含头的完整 atom；``container`` 的外壳由本函数负责。
+    """
+    out = bytearray()
+    for child in _children(parent):
+        if child.type != container:
+            out += parent[child.start : child.end]
+            continue
+        inner = _replace_in_tree(parent[child.payload_start : child.end], kind, new)
+        out += atom(container, inner)
+    return bytes(out)
+
+
+# ------------------------------------------------------------------
+# 元数据轨构造
+# ------------------------------------------------------------------
+
+
+def _mebx_key_entry(local_id: int, key: bytes, value_type: int) -> bytes:
+    """构造 mebx keys 里的一条记录：``keyd``（键名）+ ``dtyp``（数据类型）。"""
+    keyd = atom(b"keyd", b"mdta" + key)
+    dtyp = atom(b"dtyp", _fullbox() + struct.pack(">I", value_type))
+    return struct.pack(">II", 8 + len(keyd) + len(dtyp), local_id) + keyd + dtyp
+
+
+def _mebx_keys(entries: list[tuple[int, bytes, int]]) -> bytes:
+    return atom(
+        b"keys",
+        b"".join(
+            _mebx_key_entry(local_id, key, value_type)
+            for local_id, key, value_type in entries
+        ),
+    )
+
+
+def _media_handler(subtype: bytes, name: bytes) -> bytes:
+    """Apple 风格的媒体处理器。
+
+    普通的 hdlr 是 ``handler_type + 12 字节保留 + 名称``；
+    Apple 的元数据轨用的是 ``mhlr + subtype + appl`` 这一套。
+    """
+    return atom(
+        b"hdlr",
+        _fullbox()
+        + b"mhlr"
+        + subtype
+        + b"appl"
+        + struct.pack(">II", 0, 0)
+        + _pascal(name),
+    )
+
+
+def _data_handler() -> bytes:
+    return atom(
+        b"hdlr",
+        _fullbox()
+        + b"dhlralisappl"
+        + struct.pack(">II", 0, 0)
+        + _pascal(b"Core Media Data Handler"),
+    )
+
+
+def _metadata_track(
+    *,
+    track_id: int,
+    media_timescale: int,
+    media_duration: int,
+    empty_edit: int,
+    media_edit_duration: int,
+    entries: list[tuple[int, bytes, int]],
+    sample_size: int,
+    sample_count: int,
+    sample_delta: int,
+    chunk_offsets: list[int],
+    samples_per_chunk: list[tuple[int, int]],
+) -> bytes:
+    """构造一条 mebx 元数据轨。
+
+    与普通实况照片的 still-image-time 轨同源，差别在时间基、样本数、
+    空编辑长度和键的条数。
+    """
+    matrix = struct.pack(
+        ">9I",
+        0x00010000, 0, 0,
+        0, 0x00010000, 0,
+        0, 0, 0x40000000,
+    )
+    track_duration = empty_edit + media_edit_duration
+    elst = atom(
+        b"elst",
+        _fullbox()
+        + struct.pack(">I", 2)
+        + struct.pack(">IiHH", empty_edit, -1, 1, 0)
+        + struct.pack(">IiHH", media_edit_duration, 0, 1, 0),
+    )
+    tkhd = atom(
+        b"tkhd",
+        _fullbox(flags=0x0F)
+        + struct.pack(">IIIII", 0, 0, track_id, 0, track_duration)
+        + b"\x00" * 8
+        + struct.pack(">hhhh", 0, 0, 0, 0)
+        + matrix
+        + struct.pack(">II", 0, 0),
+    )
+    mdhd = atom(
+        b"mdhd",
+        _fullbox()
+        + struct.pack(">IIIIHH", 0, 0, media_timescale, media_duration, 0x55C4, 0),
+    )
+    gmin = atom(
+        b"gmin", _fullbox() + struct.pack(">HHHHhH", 0x40, 0x8000, 0x8000, 0x8000, 0, 0)
+    )
+    alias = atom(b"alis", _fullbox(flags=1))
+    dref = atom(b"dref", _fullbox() + struct.pack(">I", 1) + alias)
+    mebx = atom(b"mebx", b"\x00" * 6 + struct.pack(">H", 1) + _mebx_keys(entries))
+    stsd = atom(b"stsd", _fullbox() + struct.pack(">I", 1) + mebx)
+    stts = atom(b"stts", _fullbox() + struct.pack(">III", 1, sample_count, sample_delta))
+    stsc_payload = struct.pack(">I", len(samples_per_chunk))
+    for first_chunk, count in samples_per_chunk:
+        stsc_payload += struct.pack(">III", first_chunk, count, 1)
+    stsc = atom(b"stsc", _fullbox() + stsc_payload)
+    stsz = atom(b"stsz", _fullbox() + struct.pack(">II", sample_size, sample_count))
+    stco = atom(
+        b"stco",
+        _fullbox()
+        + struct.pack(">I", len(chunk_offsets))
+        + b"".join(struct.pack(">I", offset) for offset in chunk_offsets),
+    )
+    stbl = atom(b"stbl", stsd + stts + stsc + stsz + stco)
+    minf = atom(
+        b"minf",
+        atom(b"gmhd", gmin) + _data_handler() + atom(b"dinf", dref) + stbl,
+    )
+    mdia = atom(
+        b"mdia",
+        mdhd + _media_handler(b"meta", b"Core Media Metadata") + minf,
+    )
+    return atom(b"trak", tkhd + atom(b"edts", elst) + mdia)
+
+
+def info_track(track_id: int, chunk_offsets: list[int]) -> bytes:
+    """live-photo-info 轨：60 个相同的 144 字节样本。"""
+    return _metadata_track(
+        track_id=track_id,
+        media_timescale=INFO_TIMESCALE,
+        media_duration=INFO_SAMPLE_COUNT * INFO_SAMPLE_DELTA,
+        empty_edit=INFO_EMPTY_EDIT,
+        media_edit_duration=WALLPAPER_TIMESCALE,
+        entries=[(1, LIVE_PHOTO_INFO_KEY, TYPE_RAW)],
+        sample_size=len(LIVE_PHOTO_INFO_SAMPLE),
+        sample_count=INFO_SAMPLE_COUNT,
+        sample_delta=INFO_SAMPLE_DELTA,
+        chunk_offsets=chunk_offsets,
+        samples_per_chunk=[(1, INFO_SAMPLES_PER_CHUNK), (2, INFO_SAMPLES_PER_CHUNK)],
+    )
+
+
+def still_track(track_id: int, chunk_offset: int, width: int, height: int) -> bytes:
+    """主照片轨：still-image-time + still-image-transform 两键。"""
+    sample = still_image_sample(width, height)
+    return _metadata_track(
+        track_id=track_id,
+        media_timescale=WALLPAPER_TIMESCALE,
+        media_duration=1,
+        empty_edit=STILL_EMPTY_EDIT,
+        media_edit_duration=1,
+        entries=[
+            (1, STILL_IMAGE_TIME_KEY, TYPE_SINT8),
+            (2, STILL_IMAGE_TRANSFORM_KEY, TYPE_TRANSFORM),
+        ],
+        sample_size=len(sample),
+        sample_count=1,
+        sample_delta=1,
+        chunk_offsets=[chunk_offset],
+        samples_per_chunk=[(1, 1)],
+    )
+
+
+def info_payload() -> bytes:
+    """live-photo-info 轨的全部样本数据（追加到 mdat 尾部）。"""
+    return LIVE_PHOTO_INFO_SAMPLE * INFO_SAMPLE_COUNT
+
+
+def movie_metadata(asset_id: str, **kwargs: str) -> bytes:
+    """锁屏壁纸档的 moov/meta。"""
+    return _movie_metadata(asset_id, **kwargs)
+
+
+def video_stts() -> bytes:
+    """锁屏壁纸档的视频轨时间戳表。"""
+    payload = struct.pack(">I", len(WALLPAPER_VIDEO_STTS))
+    for count, delta in WALLPAPER_VIDEO_STTS:
+        payload += struct.pack(">II", count, delta)
+    return atom(b"stts", _fullbox() + payload)
+
+
+# ------------------------------------------------------------------
+# MOV 组装
+# ------------------------------------------------------------------
+
+
+def _is_video_track(trak_content: bytes) -> bool:
+    """判断一条 trak 是不是视频轨（trak_content 为 trak 的内容）。"""
+    for child in _children(trak_content):
+        if child.type != b"mdia":
+            continue
+        mdia = trak_content[child.payload_start : child.end]
+        for mdia_child in _children(mdia):
+            if mdia_child.type != b"hdlr":
+                continue
+            if mdia[mdia_child.start + 16 : mdia_child.start + 20] == b"vide":
+                return True
+    return False
+
+
+def _patch_video_track(trak_content: bytes) -> bytes:
+    """改写视频轨：时间基 600、时长 620、stts 换成壁纸配方。
+
+    ``trak_content`` 是 trak 的内容（不含 box 头），返回的也是内容。
+    """
+    out = bytearray()
+    for child in _children(trak_content):
+        if child.type != b"trak":
+            out += trak_content[child.start : child.end]
+            continue
+        trak = trak_content[child.payload_start : child.end]
+        if not _is_video_track(trak):
+            out += atom(b"trak", trak)
+            continue
+
+        # mdhd：时间基与时长
+        mdhd_offset = None
+        for sub in _children(trak):
+            if sub.type != b"mdia":
+                continue
+            mdia = trak[sub.payload_start : sub.end]
+            for mdia_child in _children(mdia):
+                if mdia_child.type == b"mdhd":
+                    mdhd_offset = sub.payload_start + mdia_child.start
+                    break
+        if mdhd_offset is None:
+            raise ValueError("视频轨缺少 mdhd")
+        if trak[mdhd_offset + 8] != 0:
+            raise ValueError("暂不支持 mdhd v1")
+        patched = bytearray(trak)
+        struct.pack_into(">I", patched, mdhd_offset + 20, WALLPAPER_TIMESCALE)
+        struct.pack_into(
+            ">I", patched, mdhd_offset + 24, WALLPAPER_VIDEO_MDHD_DURATION
+        )
+        trak = bytes(patched)
+
+        # tkhd：时长与 mvhd 对齐（movie 时间基 600 下的 630 ticks）。
+        tkhd_offset = None
+        for sub in _children(trak):
+            if sub.type == b"tkhd":
+                tkhd_offset = sub.start
+                break
+        if tkhd_offset is None:
+            raise ValueError("视频轨缺少 tkhd")
+        patched = bytearray(trak)
+        # tkhd: version/flags(4) + creation(4) + modification(4)
+        #      + track_ID(4) + reserved(4) + duration(4)
+        duration_at = tkhd_offset + 4 + 4 + 4 + 4 + 4
+        struct.pack_into(">I", patched, duration_at, WALLPAPER_MVHD_DURATION)
+        trak = bytes(patched)
+
+        # edts：删掉。原编辑列表是按旧时间基算的，时间基改了之后
+        # 它的时长与媒体时间都不再成立（参考实现同样直接丢弃）。
+        for sub in _children(trak):
+            if sub.type == b"edts":
+                trak = _replace_in_children(trak, b"edts", b"edts", b"")
+                break
+
+        # stts 在 minf/stbl 里，需要两层替换。
+        stbl_content = None
+        minf_content = None
+        for sub in _children(trak):
+            if sub.type != b"mdia":
+                continue
+            mdia = trak[sub.payload_start : sub.end]
+            for mdia_child in _children(mdia):
+                if mdia_child.type != b"minf":
+                    continue
+                minf = mdia[mdia_child.payload_start : mdia_child.end]
+                for minf_child in _children(minf):
+                    if minf_child.type == b"stbl":
+                        stbl_content = minf[minf_child.payload_start : minf_child.end]
+                        minf_content = minf
+                        break
+        if stbl_content is None:
+            raise ValueError("视频轨缺少 stbl")
+        # stbl_content 是 stbl 的内容；替换掉里面的 stts，再包回 minf。
+        new_stbl_content = _replace_in_tree(stbl_content, b"stts", video_stts())
+        minf_content = _replace_in_tree(
+            minf_content, b"stbl", atom(b"stbl", new_stbl_content)
+        )
+        trak = _replace_in_children(trak, b"mdia", b"minf", atom(b"minf", minf_content))
+        out += atom(b"trak", trak)
+    return bytes(out)
+
+
+def _patch_movie_header(moov_content: bytes, next_track_id: int) -> bytes:
+    """改写 mvhd：时间基 600、时长 1.05 秒、next_track_id。"""
+    payload = bytearray(moov_content)
+    for child in _children(moov_content):
+        if child.type != b"mvhd":
+            continue
+        if payload[child.payload_start] != 0:
+            raise ValueError("暂不支持 mvhd v1")
+        base = child.start
+        # mvhd: version/flags(4) + creation(4) + modification(4)
+        #      + timescale(4) + duration(4) + ... + next_track_ID(4)
+        struct.pack_into(">I", payload, base + 20, WALLPAPER_TIMESCALE)
+        struct.pack_into(">I", payload, base + 24, WALLPAPER_MVHD_DURATION)
+        struct.pack_into(">I", payload, child.end - 4, next_track_id)
+    return bytes(payload)
+
+
+def write_wallpaper_mov(
+    source: Path,
+    output: Path,
+    asset_id: str,
+    width: int,
+    height: int,
+    *,
+    make: str = "",
+    model: str = "",
+    software: str = "",
+    created_at: str = "",
+) -> None:
+    """把转码好的视频封装成锁屏动态壁纸档的 MOV。
+
+    与普通实况照片相比多了这些：
+
+    - 两条 mebx 元数据轨（``live-photo-info`` 与主照片轨）；
+    - 视频轨的时间基与时长按壁纸配方固定；
+    - mdat 尾部追加了两段样本数据。
+
+    输入应当是已经用 HEVC(hvc1) 编码、60fps 的视频。
+    """
+    identifier = _canonical_asset_id(asset_id)
+    data = source.read_bytes()
+    top = parse_atoms(data)
+    mdat = next((item for item in top if item.type == b"mdat"), None)
+    moov = next((item for item in top if item.type == b"moov"), None)
+    if mdat is None or moov is None:
+        raise ValueError("MOV 必须包含 mdat 和 moov")
+
+    moov_content = moov.raw(data)[8:]
+
+    # --- 找出最大的轨道号 ---
+    max_id = 0
+    for child in _children(moov_content):
+        if child.type != b"trak":
+            continue
+        trak = moov_content[child.payload_start : child.end]
+        for sub in _children(trak):
+            if sub.type != b"tkhd":
+                continue
+            tkhd = trak[sub.payload_start : sub.end]
+            version = tkhd[4]
+            position = sub.payload_start + (20 if version == 1 else 28)
+            max_id = max(max_id, int.from_bytes(trak[position : position + 4], "big"))
+
+    info_track_id = max_id + 1
+    still_track_id = max_id + 2
+
+    # --- 组装 mdat：原视频数据 + live-photo-info 样本 + 主照片样本 ---
+    old_media = data[mdat.payload_start : mdat.end]
+    info_data = info_payload()
+    still_data = still_image_sample(width, height)
+    new_mdat = atom(b"mdat", old_media + info_data + still_data)
+
+    prefix = b"".join(
+        item.raw(data) for item in top if item.type not in {b"mdat", b"moov"}
+    )
+    new_media_start = len(prefix) + (16 if new_mdat[:4] == b"\x00\x00\x00\x01" else 8)
+    delta = new_media_start - mdat.payload_start
+    info_offset = new_media_start + len(old_media)
+    still_offset = info_offset + len(info_data)
+
+    # --- 组装 moov ---
+    moov_content = _patch_video_track(moov_content)
+    moov_content = _patch_movie_header(moov_content, still_track_id + 1)
+
+    # 追加样本后，mdat 里所有数据都往后挪了 delta，原有 chunk 偏移要跟着修正。
+    from .iso_bmff import patch_chunk_offsets
+
+    patched = patch_chunk_offsets(atom(b"moov", moov_content), delta)
+    moov_content = patched[8:]
+
+    kept = b"".join(
+        moov_content[child.start : child.end]
+        for child in _children(moov_content)
+        if child.type not in {b"udta", b"meta"}
+    )
+
+    chunk_stride = INFO_SAMPLES_PER_CHUNK * len(LIVE_PHOTO_INFO_SAMPLE)
+    additions = (
+        info_track(info_track_id, [info_offset, info_offset + chunk_stride])
+        + still_track(still_track_id, still_offset, width, height)
+        + movie_metadata(
+            identifier,
+            make=make,
+            model=model,
+            software=software,
+            created_at=created_at,
+        )
+    )
+    new_moov = atom(b"moov", kept + additions)
+    output.write_bytes(prefix + new_mdat + new_moov)

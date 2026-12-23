@@ -6,16 +6,35 @@ import re
 import struct
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from PIL import ExifTags, Image
 
+from .capture import apply_capture_metadata
+from .heic import HeicReadError
 from .iso_bmff import Atom, atom, child_atoms, first_child, parse_atoms, patch_chunk_offsets
 
 
 CONTENT_KEY = b"com.apple.quicktime.content.identifier"
 STILL_TIME_KEY = b"com.apple.quicktime.still-image-time"
 TIMED_SAMPLE = b"\x00\x00\x00\x09\x00\x00\x00\x01\xff"
+
+# 真实 iPhone 文件里 moov/meta 还带这几个键。缺了不影响配对，
+# 但成品就不像 iPhone 原生产物，部分第三方解析器与「设为壁纸」路径会因此降级处理。
+AUTO_KEY = b"com.apple.quicktime.live-photo.auto"
+VITALITY_KEY = b"com.apple.quicktime.live-photo.vitality-score"
+VITALITY_VERSION_KEY = b"com.apple.quicktime.live-photo.vitality-scoring-version"
+MAKE_KEY = b"com.apple.quicktime.make"
+MODEL_KEY = b"com.apple.quicktime.model"
+SOFTWARE_KEY = b"com.apple.quicktime.software"
+DATE_KEY = b"com.apple.quicktime.creationdate"
+
+# Apple 的 ilst 数据类型编号
+TYPE_TEXT = 1
+TYPE_SINT = 21
+TYPE_UINT = 22
+TYPE_FLOAT = 23
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,16 +174,34 @@ def _jpeg_exif_makernote_type(data: bytes) -> int | None:
     return None
 
 
-def write_live_jpeg(source: Path, output: Path, asset_id: str) -> None:
+def write_live_jpeg(
+    source: Path,
+    output: Path,
+    asset_id: str,
+    *,
+    captured_at: datetime | None = None,
+    model: str = "",
+    location: tuple[float, float] | None = None,
+) -> None:
+    """写出 Apple Live Photo 的静态图。
+
+    ``source`` 是从最终视频里抽出的无损封面帧，可以是 PNG 或 JPEG。
+    """
     note = apple_maker_note(asset_id)
     with Image.open(source) as original:
         image = original.convert("RGB")
         exif = original.getexif()
         exif[0x010F] = "Apple"
-        exif[0x0110] = "Video to Live Photo"
+        exif[0x0110] = model.strip() or "Video to Live Photo"
+        exif[0x0131] = "Video to Live Photo"
         exif.pop(0x927C, None)
         exif_ifd = exif.get_ifd(ExifTags.IFD.Exif)
         exif_ifd[0x927C] = note
+        apply_capture_metadata(
+            exif,
+            captured_at=captured_at,
+            location=location,
+        )
         save_args: dict[str, object] = {
             "format": "JPEG",
             "quality": 95,
@@ -177,14 +214,14 @@ def write_live_jpeg(source: Path, output: Path, asset_id: str) -> None:
     output.write_bytes(_patch_maker_note_type(output.read_bytes()))
 
 
-def inspect_live_jpeg(path: Path) -> str:
-    with Image.open(path) as image:
-        exif = image.getexif()
-        note = exif.get_ifd(ExifTags.IFD.Exif).get(0x927C)
-    if _jpeg_exif_makernote_type(path.read_bytes()) != 7:
-        raise ValueError("Apple MakerNote 必须位于 EXIF IFD 且类型为 UNDEFINED")
-    if not isinstance(note, bytes) or not note.startswith(b"Apple iOS\x00\x00\x01MM"):
-        raise ValueError("JPEG 缺少 Apple MakerNote")
+def _parse_apple_makernote(note: bytes) -> str:
+    """从 Apple MakerNote 字节里取出配对标识。
+
+    JPEG 和 HEIC 里的 MakerNote 结构完全一致（Apple iOS 头 + tag 17 + UUID），
+    所以这段解析与载体无关。
+    """
+    if not note.startswith(b"Apple iOS\x00\x00\x01MM"):
+        raise ValueError("静图缺少 Apple MakerNote")
     if len(note) < 69 or note[16:18] != b"\x00\x11" or note[18:20] != b"\x00\x02":
         raise ValueError("Apple MakerNote 缺少内容标识 tag 17")
     count = int.from_bytes(note[20:24], "big")
@@ -196,21 +233,94 @@ def inspect_live_jpeg(path: Path) -> str:
         raise ValueError("Apple MakerNote 内容标识无效") from exc
 
 
+def inspect_live_still(path: Path) -> str:
+    """读出静图里的 Apple 配对标识。
+
+    JPEG 走 Pillow 读 EXIF；HEIC 走自己的容器解析（Pillow 读不了 HEIC 的 EXIF，
+    那需要 pillow-heif）。两种载体最终都拿到同一份 Apple MakerNote。
+    """
+    data = path.read_bytes()
+    if path.suffix.lower() in {".heic", ".heif"} or data[4:12] == b"ftypheic":
+        from .heic import read_heic_exif
+
+        try:
+            exif = read_heic_exif(path)
+        except HeicReadError as exc:
+            raise ValueError(f"无法读取 HEIC 的 EXIF：{exc}") from exc
+        note = exif.get_ifd(ExifTags.IFD.Exif).get(0x927C)
+        if not isinstance(note, bytes):
+            raise ValueError("HEIC 缺少 Apple MakerNote")
+        return _parse_apple_makernote(note)
+    with Image.open(path) as image:
+        exif = image.getexif()
+        note = exif.get_ifd(ExifTags.IFD.Exif).get(0x927C)
+    if _jpeg_exif_makernote_type(data) != 7:
+        raise ValueError("Apple MakerNote 必须位于 EXIF IFD 且类型为 UNDEFINED")
+    if not isinstance(note, bytes):
+        raise ValueError("JPEG 缺少 Apple MakerNote")
+    return _parse_apple_makernote(note)
+
+
+def inspect_live_jpeg(path: Path) -> str:
+    """读出 JPEG 静图里的 Apple 配对标识。"""
+    return inspect_live_still(path)
+
+
 def _fullbox(version: int = 0, flags: int = 0) -> bytes:
     return bytes((version,)) + flags.to_bytes(3, "big")
 
 
-def _content_identifier_meta(asset_id: str) -> bytes:
+def _movie_metadata(
+    asset_id: str,
+    *,
+    make: str = "",
+    model: str = "",
+    software: str = "",
+    created_at: str = "",
+) -> bytes:
+    """构造 moov/meta。
+
+    键的顺序必须和 ilst 里的索引一一对应（ilst 用 1 起始的位置寻址），
+    任何增删都要同时重排两边。
+
+    值的类型不能统一写成字符串：``live-photo.auto`` 是无符号整数、
+    ``vitality-score`` 是浮点、``vitality-scoring-version`` 是有符号整数。
+    类型写错的话，键名检查能过，但 Apple 的解析器读不出正确数值。
+    """
     identifier = _canonical_asset_id(asset_id).encode("ascii")
+    ordered: list[tuple[bytes, int, bytes]] = [
+        (CONTENT_KEY, TYPE_TEXT, identifier),
+        (AUTO_KEY, TYPE_UINT, struct.pack(">I", 1)),
+        # 活力分低于 0.5 时 iOS 不显示影片内容，1.0 表示满活力。
+        (VITALITY_KEY, TYPE_FLOAT, struct.pack(">f", 1.0)),
+        (VITALITY_VERSION_KEY, TYPE_SINT, struct.pack(">q", 4)),
+    ]
+    for key, text in (
+        (MAKE_KEY, make),
+        (MODEL_KEY, model),
+        (SOFTWARE_KEY, software),
+        (DATE_KEY, created_at),
+    ):
+        if text:
+            ordered.append((key, TYPE_TEXT, text.encode("utf-8")))
+
     hdlr = atom(
         b"hdlr",
         _fullbox() + b"\x00" * 4 + b"mdta" + b"\x00" * 12 + b"\x00\x00",
     )
-    key_entry = struct.pack(">I4s", 8 + len(CONTENT_KEY), b"mdta") + CONTENT_KEY
-    keys = atom(b"keys", _fullbox() + struct.pack(">I", 1) + key_entry)
-    data = atom(b"data", struct.pack(">II", 1, 0) + identifier)
-    item = atom(b"\x00\x00\x00\x01", data)
-    return atom(b"meta", hdlr + keys + atom(b"ilst", item))
+    key_entries = b"".join(
+        struct.pack(">I4s", 8 + len(key), b"mdta") + key
+        for key, _value_type, _value in ordered
+    )
+    keys = atom(b"keys", _fullbox() + struct.pack(">I", len(ordered)) + key_entries)
+    items = b"".join(
+        atom(
+            struct.pack(">I", index),
+            atom(b"data", struct.pack(">II", value_type, 0) + value),
+        )
+        for index, (_key, value_type, value) in enumerate(ordered, start=1)
+    )
+    return atom(b"meta", hdlr + keys + atom(b"ilst", items))
 
 
 def _pascal(text: bytes) -> bytes:
@@ -358,6 +468,11 @@ def write_live_mov(
     asset_id: str,
     still_time: float,
     duration: float,
+    *,
+    make: str = "",
+    model: str = "",
+    software: str = "",
+    created_at: str = "",
 ) -> None:
     identifier = _canonical_asset_id(asset_id)
     if duration <= 0 or not 0 <= still_time <= duration:
@@ -385,8 +500,23 @@ def write_live_mov(
 
     patched_moov = patch_chunk_offsets(moov.raw(data), delta)
     parsed_patched_moov = parse_atoms(patched_moov)[0]
-    original_children = patched_moov[parsed_patched_moov.payload_start : parsed_patched_moov.end]
-    additions = _content_identifier_meta(identifier) + _timed_metadata_track(
+    # FFmpeg 会在 udta 里写一段自己的 encoder 标记（"Lavfxx"）。
+    # 真机文件没有这段，而且它会让 Apple 的解析器多读出一条 software，
+    # 与我们写的 com.apple.quicktime.software 打架——这里直接去掉整个 udta。
+    original_children = b"".join(
+        patched_moov[child.start : child.end]
+        for child in parse_atoms(
+            patched_moov, parsed_patched_moov.payload_start, parsed_patched_moov.end
+        )
+        if child.type != b"udta"
+    )
+    additions = _movie_metadata(
+        identifier,
+        make=make,
+        model=model,
+        software=software,
+        created_at=created_at,
+    ) + _timed_metadata_track(
         metadata_track_id,
         video_track_id,
         timescale,

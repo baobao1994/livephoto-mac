@@ -149,21 +149,24 @@ def test_muted_transcode_omits_audio_and_high_quality_changes_crf():
     assert command[command.index("-f") + 1] == "mov"
 
 
-def test_cover_command_uses_absolute_cover_time_and_one_frame():
-    command = build_cover_command(options(), tools(), Path("cover.jpg"))
-    assert command[command.index("-ss") + 1] == "3.750000"
-    assert command[command.index("-frames:v") + 1] == "1"
-    assert command[-1] == "cover.jpg"
-
-
-def test_cover_command_clamps_a_cover_at_the_clip_end_to_the_last_frame():
+def test_cover_command_selects_the_frame_out_of_the_encoded_clip():
     command = build_cover_command(
-        options(start_time=0.0, duration=3.0, cover_time=3.0),
-        tools(),
-        Path("cover.jpg"),
+        tools(), Path("clip.mp4"), 45, Path("cover.png")
     )
+    assert command[command.index("-i") + 1] == "clip.mp4"
+    assert command[command.index("-vf") + 1] == "select=eq(n\\,45)"
+    assert command[command.index("-frames:v") + 1] == "1"
+    assert command[command.index("-c:v") + 1] == "png"
+    assert command[-1] == "cover.png"
+    # 封面必须取自转码后的片段，不能再按时间回原视频 seek。
+    assert "-ss" not in command
 
-    assert command[command.index("-ss") + 1] == f"{3.0 - 1.0 / 30.0:.6f}"
+
+def test_cover_command_does_not_use_removed_vsync_option():
+    command = build_cover_command(
+        tools(), Path("clip.mp4"), 0, Path("cover.png")
+    )
+    assert "-vsync" not in command
 
 
 class FakeProcess:

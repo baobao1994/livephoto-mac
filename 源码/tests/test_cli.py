@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from livephoto.cli import build_parser, main
-from livephoto.core.models import OUTPUT_TARGETS, OutputBundle, OutputFile
+from livephoto.core.models import OutputBundle, OutputFile
 
 
 def test_cli_parser_exposes_beginner_options():
@@ -25,10 +25,7 @@ def test_cli_parser_exposes_beginner_options():
             "--mute",
             "--quality",
             "high",
-            "--target",
-            "vivo",
-            "--target",
-            "windows",
+            "--jpeg",
         ]
     )
     assert args.command == "convert"
@@ -39,7 +36,7 @@ def test_cli_parser_exposes_beginner_options():
         True,
         "high",
     )
-    assert args.target == ["vivo", "windows"]
+    assert args.jpeg is True
 
 
 def test_cli_json_success_uses_middle_cover_by_default(monkeypatch, tmp_path: Path, capsys):
@@ -50,7 +47,7 @@ def test_cli_json_success_uses_middle_cover_by_default(monkeypatch, tmp_path: Pa
     photo.write_bytes(b"x")
     bundle = OutputBundle(
         result_dir,
-        (OutputFile("windows_photo", photo),),
+        (OutputFile("iphone_photo", photo),),
         result_dir / "manifest.json",
         result_dir / "使用说明.txt",
     )
@@ -81,46 +78,8 @@ def test_cli_json_success_uses_middle_cover_by_default(monkeypatch, tmp_path: Pa
     output = json.loads(capsys.readouterr().out)
     assert code == 0
     assert captured["options"].cover_time == 2.0
-    assert captured["options"].targets == OUTPUT_TARGETS
+    assert captured["options"].heic is True
     assert output["output_directory"] == str(result_dir)
-
-
-def test_cli_passes_only_explicit_targets(monkeypatch, tmp_path: Path):
-    captured = {}
-    bundle = OutputBundle(
-        tmp_path,
-        (),
-        tmp_path / "manifest.json",
-        tmp_path / "使用说明.txt",
-    )
-
-    class FakeConverter:
-        def __init__(self, _tools):
-            pass
-
-        def convert(self, options, progress=None):
-            captured["options"] = options
-            return bundle
-
-    monkeypatch.setattr("livephoto.cli.Toolchain.discover", lambda: object())
-    monkeypatch.setattr("livephoto.cli.Converter", FakeConverter)
-
-    code = main(
-        [
-            "convert",
-            str(tmp_path / "input.mp4"),
-            "--output",
-            str(tmp_path),
-            "--target",
-            "vivo",
-            "--target",
-            "windows",
-            "--json",
-        ]
-    )
-
-    assert code == 0
-    assert captured["options"].targets == frozenset({"vivo", "windows"})
 
 
 def test_cli_json_failure_returns_a_machine_readable_error(
@@ -190,8 +149,10 @@ def test_cli_imports_iphone_live_photo_into_photos_by_default(
         captured["pair"] = (photo, video)
         return "photos-asset-1"
 
+    opened = []
     monkeypatch.setattr("livephoto.cli.Converter", FakeConverter)
     monkeypatch.setattr("livephoto.cli.import_live_photo", fake_import)
+    monkeypatch.setattr("livephoto.cli.open_photos_app", lambda: opened.append(True))
 
     code = main(
         [
@@ -199,8 +160,6 @@ def test_cli_imports_iphone_live_photo_into_photos_by_default(
             str(tmp_path / "input.mp4"),
             "--output",
             str(tmp_path),
-            "--target",
-            "iphone",
             "--json",
         ]
     )
@@ -215,6 +174,44 @@ def test_cli_imports_iphone_live_photo_into_photos_by_default(
         bundle.by_role("iphone_photo"),
         bundle.by_role("iphone_video"),
     )
+    assert opened == [True]
+
+
+def test_cli_can_skip_opening_photos_after_import(monkeypatch, tmp_path: Path, capsys):
+    bundle = _iphone_bundle(tmp_path)
+    monkeypatch.setattr("livephoto.cli.Toolchain.discover", lambda: object())
+    monkeypatch.setattr("livephoto.cli.sys.platform", "darwin")
+
+    class FakeConverter:
+        def __init__(self, _tools):
+            pass
+
+        def convert(self, options, progress=None):
+            return bundle
+
+    def fail_open():
+        raise AssertionError("不应打开 Mac「照片」")
+
+    monkeypatch.setattr("livephoto.cli.Converter", FakeConverter)
+    monkeypatch.setattr(
+        "livephoto.cli.import_live_photo", lambda _photo, _video: "photos-asset-1"
+    )
+    monkeypatch.setattr("livephoto.cli.open_photos_app", fail_open)
+
+    code = main(
+        [
+            "convert",
+            str(tmp_path / "input.mp4"),
+            "--output",
+            str(tmp_path),
+            "--no-open-photos",
+            "--json",
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["photos_import"]["imported"] is True
 
 
 def test_cli_can_disable_automatic_photos_import(
@@ -234,8 +231,12 @@ def test_cli_can_disable_automatic_photos_import(
     def fail_import(_photo, _video):
         raise AssertionError("不应调用照片导入")
 
+    def fail_open():
+        raise AssertionError("不应打开 Mac「照片」")
+
     monkeypatch.setattr("livephoto.cli.Converter", FakeConverter)
     monkeypatch.setattr("livephoto.cli.import_live_photo", fail_import)
+    monkeypatch.setattr("livephoto.cli.open_photos_app", fail_open)
 
     code = main(
         [
@@ -243,8 +244,6 @@ def test_cli_can_disable_automatic_photos_import(
             str(tmp_path / "input.mp4"),
             "--output",
             str(tmp_path),
-            "--target",
-            "iphone",
             "--no-import-photos",
             "--json",
         ]
@@ -272,8 +271,12 @@ def test_cli_no_import_photos_flag_still_overrides_import_photos(
     def fail_import(_photo, _video):
         raise AssertionError("不应调用照片导入")
 
+    def fail_open():
+        raise AssertionError("不应打开 Mac「照片」")
+
     monkeypatch.setattr("livephoto.cli.Converter", FakeConverter)
     monkeypatch.setattr("livephoto.cli.import_live_photo", fail_import)
+    monkeypatch.setattr("livephoto.cli.open_photos_app", fail_open)
 
     code = main(
         [
@@ -281,8 +284,6 @@ def test_cli_no_import_photos_flag_still_overrides_import_photos(
             str(tmp_path / "input.mp4"),
             "--output",
             str(tmp_path),
-            "--target",
-            "iphone",
             "--import-photos",
             "--no-import-photos",
             "--json",
@@ -311,8 +312,12 @@ def test_cli_conversion_stays_successful_when_photos_import_fails(
     def deny(_photo, _video):
         raise RuntimeError("没有权限")
 
+    def fail_open():
+        raise AssertionError("导入失败时不应打开 Mac「照片」")
+
     monkeypatch.setattr("livephoto.cli.Converter", FakeConverter)
     monkeypatch.setattr("livephoto.cli.import_live_photo", deny)
+    monkeypatch.setattr("livephoto.cli.open_photos_app", fail_open)
 
     code = main(
         [
@@ -320,8 +325,6 @@ def test_cli_conversion_stays_successful_when_photos_import_fails(
             str(tmp_path / "input.mp4"),
             "--output",
             str(tmp_path),
-            "--target",
-            "iphone",
             "--import-photos",
             "--json",
         ]
@@ -332,3 +335,44 @@ def test_cli_conversion_stays_successful_when_photos_import_fails(
     assert code == 0
     assert payload["photos_import"] == {"imported": False, "error": "没有权限"}
     assert "没有权限" in captured.err
+
+
+def test_cli_converts_several_videos_in_one_go(monkeypatch, tmp_path: Path, capsys):
+    first = tmp_path / "一.mp4"
+    first.write_bytes(b"a")
+    second = tmp_path / "二.mp4"
+    second.write_bytes(b"b")
+    output = tmp_path / "成品"
+    converted: list[str] = []
+
+    class FakeBundle:
+        directory = output / "成品目录"
+        manifest = output / "成品目录" / "manifest.json"
+        warnings = ()
+
+        def by_role(self, _role):
+            return None
+
+    class FakeConverter:
+        def __init__(self, _toolchain):
+            pass
+
+        def convert(self, options, progress=None):
+            converted.append(options.input_path.name)
+            return FakeBundle()
+
+    monkeypatch.setattr("livephoto.cli.Toolchain.discover", lambda: object())
+    monkeypatch.setattr("livephoto.cli.Converter", FakeConverter)
+
+    code = main(
+        [
+            "convert",
+            str(first),
+            str(second),
+            "--output",
+            str(output),
+        ]
+    )
+
+    assert code == 0
+    assert converted == ["一.mp4", "二.mp4"]
