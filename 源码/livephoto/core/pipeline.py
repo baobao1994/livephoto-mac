@@ -116,12 +116,12 @@ def _verify_outputs(
         raise ValueError("MOV 的封面定时样本无效")
 
 
-def _instructions(stem: str) -> str:
+def _instructions(stem: str, still_ext: str = "jpg") -> str:
     sections = [f"{stem} 实况照片成品\n============================\n"]
     sections.append(
         f"""iPhone / iPad
 -------------
-本目录里的 `{stem}.jpg` 和 `{stem}.mov` 是一对**配对资源**，靠内部的内容标识绑定。
+本目录里的 `{stem}.{still_ext}` 和 `{stem}.mov` 是一对**配对资源**，靠内部的内容标识绑定。
 它们不是两个可以分开传输的普通文件——分开传或用普通文件传输，iOS 只会得到
 一张静态照片加一个普通视频，Live 效果会直接丢失。
 
@@ -135,7 +135,7 @@ def _instructions(stem: str) -> str:
    .pvt 是 Apple 自己的配对资产包，iOS 收到后会自动组装成一张实况照片。
    必须传整个文件夹，并选择「照片」接收；只传里面那两个文件不会配对。
 
-3. 第三方导入工具：把同名 JPG 和 MOV **一起**交给能识别配对的工具
+3. 第三方导入工具：把同名 {still_ext.upper()} 和 MOV **一起**交给能识别配对的工具
    （例如 PhotoSync、Imyfone 之类），由它们按配对语义导入。
 
 不要用聊天软件、网盘或访达直接隔空投送这两个文件，它们不会配对。
@@ -496,7 +496,7 @@ class Converter:
 
             instructions_path = temp_dir / "使用说明.txt"
             instructions_path.write_text(
-                _instructions(stem), encoding="utf-8"
+                _instructions(stem, "heic" if use_heic else "jpg"), encoding="utf-8"
             )
             roles = list(selected_paths.items()) + [("instructions", instructions_path)]
             manifest = {

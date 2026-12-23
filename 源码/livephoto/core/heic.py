@@ -250,14 +250,110 @@ def read_heic_size(path: Path) -> tuple[int, int]:
     """读出 HEIC 的像素尺寸。
 
     尺寸写在 ``iprp`` → ``ipco`` → ``ispe`` 里：version/flags(4) + width(4) + height(4)。
+
+    注意 ``ipco`` 里通常有**不止一个** ``ispe``——缩略图、网格图各有一个。
+    直接在字节流里搜 ``ispe`` 会先撞上缩略图那个（常见 512x512），
+    尺寸就会读错。正确做法是顺着 ``pitm``（主图 item）→ ``ipma``（item 属性关联）
+    找到主图真正关联的那个 ``ispe``。
     """
     data = path.read_bytes()
-    index = data.find(b"ispe")
-    if index < 0 or index + 20 > len(data):
+    top = list(_boxes(data, 0, len(data)))
+    meta = next((item for item in top if item[2] == b"meta"), None)
+    if meta is None:
+        raise HeicReadError("HEIC 缺少 meta box")
+    meta_off, meta_size, _kind, _hdr = meta
+    children = list(_boxes(data, meta_off + 12, meta_off + meta_size))
+
+    iprp = next((item for item in children if item[2] == b"iprp"), None)
+    if iprp is None:
+        raise HeicReadError("HEIC 缺少 iprp，无法读取尺寸")
+    iprp_off, iprp_size, _kind, _hdr = iprp
+    iprp_children = list(_boxes(data, iprp_off + 8, iprp_off + iprp_size))
+    ipco = next((item for item in iprp_children if item[2] == b"ipco"), None)
+    if ipco is None:
+        raise HeicReadError("HEIC 缺少 ipco，无法读取尺寸")
+    ipco_off, ipco_size, _kind, _hdr = ipco
+
+    # ipco 里的属性按顺序编号，从 1 开始。
+    properties: list[tuple[int, bytes, int]] = []  # (序号, 类型, payload 起点)
+    for index, (off, size, kind, header) in enumerate(
+        _boxes(data, ipco_off + 8, ipco_off + ipco_size), start=1
+    ):
+        properties.append((index, kind, off + header))
+
+    primary = _primary_item_id(data, children)
+    wanted = _primary_property_indexes(data, iprp_children, primary)
+
+    sizes: list[tuple[int, int]] = []
+    rotation = 0
+    for index, kind, payload in properties:
+        if kind != b"ispe":
+            if kind == b"irot" and (not wanted or index in wanted):
+                rotation = data[payload] & 0x3
+            continue
+        if wanted and index not in wanted:
+            continue
+        width = int.from_bytes(data[payload + 4 : payload + 8], "big")
+        height = int.from_bytes(data[payload + 8 : payload + 12], "big")
+        if width > 0 and height > 0:
+            sizes.append((width, height))
+
+    if not sizes:
         raise HeicReadError("HEIC 缺少 ispe，无法读取尺寸")
-    # ispe 的 payload 从 box 头之后 4 字节（version/flags）开始。
-    width = int.from_bytes(data[index + 8 : index + 12], "big")
-    height = int.from_bytes(data[index + 12 : index + 16], "big")
-    if width <= 0 or height <= 0:
-        raise HeicReadError("HEIC 的尺寸无效")
+    width, height = sizes[0]
+    if rotation in (1, 3):
+        # irot 里的角度单位是 90 度：1 表示顺时针 90 度。
+        width, height = height, width
     return width, height
+
+
+def _primary_item_id(data: bytes, meta_children: list) -> int:
+    """读出 ``pitm`` 指向的主图 item ID。"""
+    pitm = next((item for item in meta_children if item[2] == b"pitm"), None)
+    if pitm is None:
+        return 0
+    off, size, _kind, header = pitm
+    version = data[off + header]
+    if version == 0:
+        return int.from_bytes(data[off + header + 4 : off + header + 6], "big")
+    return int.from_bytes(data[off + header + 4 : off + header + 8], "big")
+
+
+def _primary_property_indexes(data: bytes, meta_children: list, item_id: int) -> set[int]:
+    """读出 ``ipma`` 里主图关联的属性序号。
+
+    关联项在 ``flags & 1 == 0`` 时是 8 位：低 7 位是属性序号，最高位是 essential。
+    解析不了就返回空集合，调用方会退回到「取全部 ispe 的第一个」。
+    """
+    ipma = next((item for item in meta_children if item[2] == b"ipma"), None)
+    if ipma is None or item_id == 0:
+        return set()
+    off, size, _kind, header = ipma
+    version = data[off + header]
+    flags = int.from_bytes(data[off + header + 1 : off + header + 4], "big")
+    wide_index = bool(flags & 0x1)
+    count = int.from_bytes(data[off + header + 4 : off + header + 8], "big")
+    cursor = off + header + 8
+    end = off + size
+    for _ in range(count):
+        if cursor + (2 if version < 1 else 4) + 1 > end:
+            break
+        if version < 1:
+            current_id = int.from_bytes(data[cursor : cursor + 2], "big")
+            cursor += 2
+        else:
+            current_id = int.from_bytes(data[cursor : cursor + 4], "big")
+            cursor += 4
+        associations = data[cursor]
+        cursor += 1
+        indexes: set[int] = set()
+        for _ in range(associations):
+            step = 2 if wide_index else 1
+            if cursor + step > end:
+                break
+            raw = int.from_bytes(data[cursor : cursor + step], "big")
+            cursor += step
+            indexes.add(raw & (0x7FFF if wide_index else 0x7F))
+        if current_id == item_id:
+            return indexes
+    return set()

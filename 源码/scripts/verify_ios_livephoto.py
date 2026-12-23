@@ -145,7 +145,8 @@ def run_once(device: str, app: Path, still: Path, movie: Path) -> dict:
         / "data/tmp"
     )
     sim_tmp.mkdir(parents=True, exist_ok=True)
-    sim_still = sim_tmp / "verify_still.jpg"
+    # 静图可能是 HEIC，必须保留真实扩展名：PhotoKit 靠扩展名判断资源类型。
+    sim_still = sim_tmp / f"verify_still{still.suffix.lower() or '.jpg'}"
     sim_movie = sim_tmp / "verify_movie.mov"
     shutil.copy2(still, sim_still)
     shutil.copy2(movie, sim_movie)
@@ -160,6 +161,29 @@ def run_once(device: str, app: Path, still: Path, movie: Path) -> dict:
 
         time.sleep(1)
     raise VerificationError("模拟器里的验证器没有产出结果")
+
+
+def build_control_movie(movie: Path, work: Path) -> Path | None:
+    """造一个「内容无关」的 MOV 作为对照组。
+
+    做法是把原视频重新编码一遍：重新编码会丢掉 Apple 的 ``content.identifier``，
+    配对标识因此对不上——这正是「静图与视频来自不同来源」的情形，
+    iOS 应当以 ``PHPhotosErrorDomain 3302`` 拒绝。
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        return None
+    control = work / "control_movie.mov"
+    result = _run(
+        [
+            ffmpeg, "-y", "-i", str(movie),
+            "-an", "-c:v", "libx264", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", str(control),
+        ]
+    )
+    if result.returncode != 0 or not control.is_file():
+        return None
+    return control
 
 
 def main() -> int:
@@ -189,8 +213,14 @@ def main() -> int:
         print("成品目录里没有 manifest.json", file=sys.stderr)
         return 2
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if "iphone" not in manifest.get("targets", []):
-        print("成品不包含 iPhone 目标，跳过 iOS 模拟器验证")
+    # 清单有两种写法：新版本是 target="apple-live-photo"，旧版本是 targets 数组。
+    targets = manifest.get("targets")
+    if isinstance(targets, list):
+        has_apple = "iphone" in targets
+    else:
+        has_apple = manifest.get("target") == "apple-live-photo"
+    if not has_apple:
+        print("成品不包含 Apple 实况照片，跳过 iOS 模拟器验证")
         return 0
 
     files = {item["role"]: item["name"] for item in manifest.get("files", [])}
@@ -221,20 +251,22 @@ def main() -> int:
         return 1
 
     if not args.skip_control:
-        control_movie = bundle / files.get("windows_video", "")
-        if control_movie.is_file():
-            with tempfile.TemporaryDirectory(prefix="livephoto-ios-ctl-") as work:
+        with tempfile.TemporaryDirectory(prefix="livephoto-ios-ctl-") as work:
+            control_movie = build_control_movie(movie, Path(work))
+            if control_movie is None:
+                print("\n对照组跳过：找不到 ffmpeg 或无法生成对照 MOV。")
+            else:
                 app = build_app(Path(work))
                 control = run_once(device, app, still, control_movie)
-            rejected = not bool(control.get("asset_created"))
-            print("\n对照组（静图配无关 MOV）：")
-            print(json.dumps(control, ensure_ascii=False, indent=2))
-            if not rejected:
-                print(
-                    "\n对照组未被拒绝，判定依据不可靠。", file=sys.stderr
-                )
-                return 1
-            print("\n对照组被 iOS 拒绝，判定依据成立。")
+                rejected = not bool(control.get("asset_created"))
+                print("\n对照组（静图配无关 MOV）：")
+                print(json.dumps(control, ensure_ascii=False, indent=2))
+                if not rejected:
+                    print(
+                        "\n对照组未被拒绝，判定依据不可靠。", file=sys.stderr
+                    )
+                    return 1
+                print("\n对照组被 iOS 拒绝，判定依据成立。")
 
     print("\niOS 模拟器验证通过：成品被系统识别为实况照片。")
     return 0
