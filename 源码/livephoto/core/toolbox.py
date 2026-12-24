@@ -14,7 +14,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from .apple import inspect_live_mov, inspect_live_still
+from .apple import inspect_live_mov, inspect_live_still, rewrite_live_still_identifier
+from .heic import (
+    HeicReadError,
+    convert_to_heic,
+    decode_still_to_png,
+    heic_supported,
+    is_heic,
+    read_still_exif,
+)
 from .jpeg import extract_standard_xmp, insert_xmp
 
 
@@ -180,10 +188,14 @@ def repair(source: Path, output: Path) -> dict[str, object]:
             "reason": "静图与视频的配对标识一致，无需修复",
         }
     else:
-        from .apple import write_live_jpeg
-
         target = output / source.name
-        write_live_jpeg(source, target, mov_identifier)
+        try:
+            rewrite_live_still_identifier(source, target, mov_identifier)
+        except ValueError as exc:
+            raise ToolError(f"修复静图失败：{exc}") from exc
+        except OSError as exc:
+            detail = exc.strerror or str(exc)
+            raise ToolError(f"无法写入 {target.name}：{detail}") from exc
         report = {
             "repaired": True,
             "previous_identifier": still_identifier,
@@ -194,6 +206,34 @@ def repair(source: Path, output: Path) -> dict[str, object]:
     return report
 
 
+def _write_exif_to_heic(target: Path, destination: Path, payload: bytes) -> None:
+    """给 HEIC 目标写入 EXIF：解码 → 带 EXIF 存 JPEG → 用 sips 编回 HEIC。"""
+    import tempfile
+
+    from PIL import Image
+
+    if not heic_supported():
+        raise ToolError("当前系统不支持写入 HEIC")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            png = decode_still_to_png(target, work / "target.png")
+            jpeg = work / "target.jpg"
+            with Image.open(png) as image:
+                image.convert("RGB").save(
+                    jpeg,
+                    format="JPEG",
+                    quality=95,
+                    subsampling=0,
+                    exif=payload,
+                )
+            convert_to_heic(jpeg, destination)
+    except (OSError, ValueError, RuntimeError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) else None
+        raise ToolError(f"无法写入 {destination.name}：{detail or exc}") from exc
+
+
 def copy_meta(
     source: Path,
     target: Path,
@@ -201,40 +241,49 @@ def copy_meta(
     *,
     include: tuple[str, ...] = ("exif", "xmp"),
 ) -> dict[str, object]:
-    """把一张图片的元数据搬到另一张图片上。"""
+    """把一张图片的元数据搬到另一张图片上。
+
+    JPEG 与 HEIC 都能作为元数据来源；目标为 HEIC 时通过 sips 往返写入 EXIF
+    （HEIC 的 XMP 暂不支持写入）。
+    """
     from PIL import Image
 
     if "exif" in include:
         try:
-            with Image.open(source) as donor:
-                exif = donor.getexif()
-                payload = exif.tobytes()
+            payload = read_still_exif(source).tobytes()
         except FileNotFoundError as exc:
             raise ToolError(f"找不到文件：{source}") from exc
+        except HeicReadError as exc:
+            raise ToolError(f"无法读取 {source.name}：{exc}") from exc
         except OSError as exc:
             detail = exc.strerror or str(exc)
             raise ToolError(f"无法读取 {source.name}：{detail}") from exc
     else:
         payload = b""
     xmp = b""
-    if "xmp" in include:
+    if "xmp" in include and not is_heic(target):
         try:
             xmp = extract_standard_xmp(_read(target))
         except ValueError:
             xmp = b""
     output.mkdir(parents=True, exist_ok=True)
     destination = output / target.name
-    data = _read(target)
-    if xmp:
-        data = insert_xmp(data, xmp)
     if payload:
-        try:
-            with Image.open(target) as image:
-                image.save(destination, exif=payload)
-        except OSError as exc:
-            detail = exc.strerror or str(exc)
-            raise ToolError(f"无法写入 {destination.name}：{detail}") from exc
+        if is_heic(target):
+            _write_exif_to_heic(target, destination, payload)
+        else:
+            try:
+                with Image.open(target) as image:
+                    image.save(destination, exif=payload)
+            except OSError as exc:
+                detail = exc.strerror or str(exc)
+                raise ToolError(f"无法写入 {destination.name}：{detail}") from exc
+            if xmp:
+                destination.write_bytes(insert_xmp(destination.read_bytes(), xmp))
     else:
+        data = _read(target)
+        if xmp:
+            data = insert_xmp(data, xmp)
         destination.write_bytes(data)
     return {
         "source": str(source),

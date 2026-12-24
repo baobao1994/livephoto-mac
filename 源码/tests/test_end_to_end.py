@@ -407,3 +407,36 @@ def test_a_source_without_capture_time_does_not_get_a_made_up_one(
 
     assert 0x0132 not in exif
 
+
+def test_a_lock_screen_wallpaper_bundle_passes_verification(
+    tools: Toolchain, tmp_path: Path
+):
+    encoders = subprocess.run(
+        [str(tools.ffmpeg), "-hide_banner", "-encoders"],
+        capture_output=True,
+        text=True,
+    ).stdout
+    if "libx265" not in encoders:
+        pytest.skip("本机 FFmpeg 没有 libx265，无法生成壁纸档")
+    source = encode_source(tools, tmp_path / "src.mp4", duration=1.2, size="160x120")
+    bundle = convert(
+        tools,
+        source,
+        tmp_path / "out",
+        duration=1.0,
+        lock_screen_wallpaper=True,
+    )
+
+    manifest = manifest_of(bundle)
+    names = {item["role"]: item["name"] for item in manifest["files"]}
+    assert "wallpaper_photo" in names and "wallpaper_video" in names
+    assert manifest["options"]["lock_screen_wallpaper"] is True
+
+    result = verify_bundle(bundle.directory)
+    wallpaper = result["wallpaper"]
+    assert wallpaper["size"] == "1080x1920"
+    assert wallpaper["frames"] == 60
+    assert wallpaper["codec"] == "HEVC(hvc1)"
+    # 壁纸档必须是独立资产，不能和主配对复用标识。
+    assert wallpaper["asset_id"] != result["asset_id"]
+

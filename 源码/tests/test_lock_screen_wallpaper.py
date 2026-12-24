@@ -140,6 +140,44 @@ def test_a_wallpaper_mov_carries_both_metadata_tracks(
     assert STILL_IMAGE_TRANSFORM_KEY in data
 
 
+def test_the_wallpaper_movie_keeps_track_ids_durations_and_drops_the_old_edit_list(
+    tmp_path: Path, hevc_video: Path
+):
+    """视频轨的 tkhd 改写不能写歪：旧实现把 duration 写到了 track_ID 上。"""
+
+    def details(trak: bytes) -> tuple[bytes, int, int, list[bytes]]:
+        kinds = [child.type for child in _children(trak)]
+        tkhd = _find(trak, b"tkhd")
+        assert tkhd is not None and tkhd[0] == 0
+        track_id = int.from_bytes(tkhd[12:16], "big")
+        duration = int.from_bytes(tkhd[20:24], "big")
+        mdia = _find(trak, b"mdia")
+        hdlr = _find(mdia, b"hdlr")
+        return hdlr[8:12], track_id, duration, kinds
+
+    output = tmp_path / "wallpaper.mov"
+    write_wallpaper_mov(hevc_video, output, ASSET_ID, 1080, 1920)
+
+    data = output.read_bytes()
+    video, info, still = [details(trak) for trak in _tracks(data)]
+
+    assert video[0] == b"vide"
+    assert video[1] == 1
+    assert video[2] == WALLPAPER_MVHD_DURATION
+    # 原编辑列表按旧时间基算，时间基改成 600 之后必须丢掉。
+    assert b"edts" not in video[3]
+
+    # 新增的两条元数据轨接着用 2、3，不能和视频轨撞号。
+    assert info[0] == b"meta" and info[1] == 2
+    assert info[2] == 630
+    assert still[0] == b"meta" and still[1] == 3
+    assert still[2] == 301
+
+    moov = next(item for item in parse_atoms(data) if item.type == b"moov")
+    mvhd = _find(data[moov.payload_start : moov.end], b"mvhd")
+    assert int.from_bytes(mvhd[-4:], "big") == 4
+
+
 def test_the_video_track_uses_the_wallpaper_timebase(tmp_path: Path, hevc_video: Path):
     output = tmp_path / "wallpaper.mov"
     write_wallpaper_mov(hevc_video, output, ASSET_ID, 1080, 1920)

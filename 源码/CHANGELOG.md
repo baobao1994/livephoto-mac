@@ -15,7 +15,7 @@
   - `repair` 子命令改为修复**配对标识不一致**（静图与视频来自不同来源时，
     相册里只会显示静态图），而不是修复 Android 的 XMP 视频长度；
   - `extract` 子命令改为处理 Apple 的配对资源（静图与视频是两个独立文件）。
-- 静图格式从"按设备选择"改为"格式选择"：JPEG（默认，兼容性最广）或 HEIC。
+- 静图格式从"按设备选择"改为"格式选择"：HEIC（默认）或 JPEG。
 
 ### 新增
 
@@ -93,31 +93,38 @@
 - 自定义封面在"保持原比例"下会输出外部图片的原始尺寸，与视频尺寸不一致导致 iOS 拉伸变形。
   现在静图与动态部分锁定到同一尺寸。
 
-## 界面
+### 修复（2026-12-24 模拟器全矩阵自测）
 
-- 重新设计桌面图形界面：深色品牌头部、左侧渐进式编辑区、右侧常驻导出摘要与主按钮；首次启动只显示导入视频，选定后展开剪辑与设备设置；拖放区支持点击选择，设备卡片支持整块点击，界面在最小窗口和宽屏下保持排版稳定。
-
-### 修复
-
-- 封面改用 HEIC 时，帧对齐的判定阈值需要放宽——HEIC 的有损压缩让相邻帧的差异
-  被抹平，实测 JPEG 下封面与定格帧的像素差是 0.224，HEIC 是 0.507。
-- HEIC 编码必须用 `sips` 的 `formatOptions best`：默认质量的 HEIC 在 1080×1920 上
-  比 JPEG 还大，best 才是真正的高质量 HEIC。
-- **iPhone 传递方式的说明此前是错的**：成品里的 JPG 和 MOV 是一对配对资源，
-  用聊天软件、网盘或访达直接隔空投送这两个文件不会配对，iPhone 只会得到一张静态照片加一个普通视频。
-  现在成品说明与兼容性文档写明了三条可行路径（macOS 从「照片」里传整张实况照片、
-  传整个 `.pvt` 文件夹、交给能识别配对的第三方工具），并明确标注不要用普通文件传输。
-- 成品校验器不再把本身无音轨的视频误判为“缺少 AAC 音频”。
-- 封面位于片段末尾且片段结束于源视频结尾时，自动取最后一帧，避免转码失败。
-- 非方形像素（SAR≠1）素材统一输出方形像素，保证封面 JPG 与视频显示比例一致。
-- 输出目录不可用或权限不足时返回可读中文错误，而不是原始 `Errno`。
-- 进度回调不再重复上报同一阶段的同一个百分比。
-- 修正 `livephoto.__version__` 仍停留在 0.2.0 的问题。
-- 封面不再按时间回原视频单独抽取，而是从转码后的成片里按帧号抽出。此前源视频不是 30fps 或为可变帧率时，封面画面与长按播放时定格的那一帧可能不是同一张。
-- 封面改用 PNG 无损中间态，各平台各自只做一次 JPEG 编码，不再被 FFmpeg 和 Pillow 各压一次而损失色度细节。
-- vivo 目标不再把 EXIF 拍摄时间写成转换时刻，改为写入源视频的真实拍摄时间。
-- Apple 目标不再把 `Video to Live Photo` 写进 `Model` 字段（那是设备型号的位置），改写 `Software`，并把真实机型填进 `Model`。
-- Android Motion Photo 的 XMP 补上 `Camera:MotionPhotoVideoOffset`，与已有的 `MicroVideoOffset` 一起覆盖更多解析器。
+- **锁屏壁纸档 MOV 头部三处偏移修正**（`apple_wallpaper.py`）：
+  tkhd 的时长原本写到了 `track_ID` 字段（导致视频轨 `track_ID=630`、tkhd duration 停在 1000）；
+  旧 `edts/elst` 没被删掉（残留 1000 ticks，在新时间基下折合 1.67s，与 mvhd 630 / mdhd 620 矛盾）；
+  `max_id` 读错偏移导致新增元数据轨从 1 起编号（只修时长会与视频轨撞号）。
+  现在轨号 1/2/3、tkhd 时长 630/630/301、视频轨无 edts、`next_track_ID=4`，并补了结构断言测试。
+- **非原画幅改为真正的居中裁切**（`transcode.py`）：滤镜补上
+  `force_original_aspect_ratio=increase`，此前 `scale=w:h` 会把画面直接压扁/拉长；
+  自定义封面与锁屏壁纸档共用同一滤镜，一并修正。补了像素级端到端断言。
+- **`repair` / `copy-meta` 支持 HEIC 静图**：HEIC 的配对标识在字节层原地替换（不重新编码、
+  不改其他 EXIF）；HEIC 缺 MakerNote 时走 sips 重编码兜底；`copy-meta` 可读 HEIC 来源、
+  可写 HEIC 目标；所有失败都转成中文 `ToolError`，不再抛 `PIL.UnidentifiedImageError` 堆栈。
+  已知限制：写 HEIC 目标要经 sips 往返，sips 会丢弃 Exif 子 IFD（含 Apple MakerNote），
+  所以不要用 `copy-meta` 给实况照片的 HEIC 改元数据（会破坏配对）；HEIC 目标的 XMP 也不支持写入。
+- **`write_heic_still` 回退路径接线**：sips 失败回退写出 JPEG 后，pipeline 改用实际路径，
+  manifest `still_format`、说明文件、`.pvt`、壁纸档都跟着走 `.jpg`（此前仍指向不存在的 `.heic`）。
+- **H.264 level 按分辨率自动选择**：1080p 仍是 4.1，4K（3840×2160）升到 5.1，
+  不再对 4K 硬写不合规的 4.1。
+- **验证链路补齐**：`verify_ios_livephoto.py` 支持一次验证主配对 + 锁屏壁纸档（`--pair`）、
+  未启动的 `--device` 自动 `simctl boot`、名称精确匹配优先（不再先命中 "iPhone 18 Pro Max"）、
+  验证器只编译一次；`verify_bundle.py` 新增壁纸档校验（独立 UUID、1080×1920、HEVC hvc1、
+  60 帧、主照片 0.5s 居中、无音轨、完整解码）；`_verify_outputs` 也校验壁纸配对；
+  manifest `options` 补记 `aspect / heic / lock_screen_wallpaper / long_exposure / cover_image`。
+- 文档：`使用说明.md` 更正"默认给 JPEG"为默认 HEIC，自验代码改用 `inspect_live_still`；
+  `CHANGELOG.md` 去除重复段落；CI 增加 `macos-latest` 任务覆盖 sips/HEIC 等 macOS 专属路径。
+- 自动化测试 235 → 249 项，全绿。
+- 修复后复测（iPhone 18 Pro 模拟器 / iOS 27.2）：8 组产物 10 对配对（主配对 + 3 套壁纸档）
+  全部被 PhotoKit 认成实况照片、对照组均被 `PHPhotosErrorDomain 3302` 拒绝；
+  9:16 首帧与居中裁切期望图平均差 1.39（修复前 58.9）、4K 源 level=51、壁纸档轨号 1/2/3、
+  tkhd 630/630/301、无视频轨 edts、`next_track_ID=4`；HEIC `repair` 原地改 UUID（体积不变）
+  后在模拟器同样通过。
 
 ### 改进
 

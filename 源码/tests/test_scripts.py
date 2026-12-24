@@ -12,6 +12,7 @@ import pytest
 
 from scripts import capture_ui
 import scripts.verify_bundle as verifier
+from scripts import verify_ios_livephoto as ios_verifier
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -125,3 +126,23 @@ def test_verify_bundle_cli_reports_errors_without_a_traceback(
 
     assert excinfo.value.code == 1
     assert "校验失败" in capsys.readouterr().err
+
+
+def test_match_device_prefers_the_exact_name_over_a_longer_one():
+    lines = [
+        "    iPhone 18 Pro Max (11111111-2222-3333-4444-555555555555) (Booted)",
+        "    iPhone 18 Pro (0AF1AAF8-F64D-4F58-A898-6D7F543FF1C5) (Booted)",
+    ]
+    assert (
+        ios_verifier._match_device("iPhone 18 Pro", lines)
+        == "0AF1AAF8-F64D-4F58-A898-6D7F543FF1C5"
+    )
+
+
+def test_match_device_falls_back_to_a_substring_match():
+    lines = ["    iPhone 18 Pro (0AF1AAF8-F64D-4F58-A898-6D7F543FF1C5) (Booted)"]
+    assert (
+        ios_verifier._match_device("18 Pro", lines)
+        == "0AF1AAF8-F64D-4F58-A898-6D7F543FF1C5"
+    )
+    assert ios_verifier._match_device("iPhone 99", lines) == ""

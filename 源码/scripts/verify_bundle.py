@@ -59,6 +59,13 @@ def load_manifest(directory: Path) -> dict[str, object]:
     return manifest
 
 
+# 锁屏动态壁纸档的固定参数：1080×1920 竖屏、60fps、60 帧、主照片在 0.5 秒处。
+WALLPAPER_WIDTH = 1080
+WALLPAPER_HEIGHT = 1920
+WALLPAPER_FRAMES = 60
+WALLPAPER_STILL_TIME = 0.5
+
+
 def verify_bundle(directory: Path) -> dict[str, object]:
     manifest = load_manifest(directory)
     files = manifest.get("files")
@@ -209,7 +216,102 @@ def verify_bundle(directory: Path) -> dict[str, object]:
         "has_audio": video_info.has_audio,
         "codecs": "H.264/AAC" if video_info.has_audio else "H.264",
     }
+
+    if {"wallpaper_photo", "wallpaper_video"} <= set(records):
+        result["wallpaper"] = _verify_wallpaper(
+            directory, records, tools, main_asset_id=still_id
+        )
     return result
+
+
+def _video_frame_count(tools: Toolchain, video: Path) -> int | None:
+    if tools.ffprobe is None:
+        return None
+    probe = run_capture(
+        [
+            str(tools.ffprobe),
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_frames",
+            "-of",
+            "default=nw=1:nk=1",
+            str(video),
+        ],
+        timeout=30,
+    )
+    text = probe.stdout.strip()
+    return int(text) if probe.returncode == 0 and text.isdigit() else None
+
+
+def _verify_wallpaper(
+    directory: Path,
+    records: dict[str, dict[str, object]],
+    tools: Toolchain,
+    *,
+    main_asset_id: str,
+) -> dict[str, object]:
+    """锁屏动态壁纸档：独立配对 + 1080×1920 / HEVC(hvc1) / 60 帧 / 主照片居中。"""
+    still_path = bundle_path(directory, records["wallpaper_photo"]["name"])
+    video_path = bundle_path(directory, records["wallpaper_video"]["name"])
+    if still_path.stem != video_path.stem:
+        raise ValueError(
+            f"壁纸档静图与视频主文件名不一致：{still_path.name} / {video_path.name}"
+        )
+    still_id = inspect_live_still(still_path)
+    mov_info = inspect_live_mov(video_path)
+    if still_id != mov_info.asset_id:
+        raise ValueError("锁屏壁纸档的配对 UUID 不一致")
+    if still_id == main_asset_id:
+        raise ValueError("锁屏壁纸档不应复用主配对的资产标识")
+    if mov_info.sample_value != -1:
+        raise ValueError("锁屏壁纸档的封面定时样本无效")
+    if abs(mov_info.still_time - WALLPAPER_STILL_TIME) > 0.02:
+        raise ValueError(
+            f"锁屏壁纸档的主照片不在片段正中：{mov_info.still_time:.3f} 秒"
+        )
+    still_size = read_still_size(still_path)
+    if still_size != (WALLPAPER_WIDTH, WALLPAPER_HEIGHT):
+        raise ValueError(
+            f"锁屏壁纸档静图尺寸不是 1080×1920：{still_size[0]}x{still_size[1]}"
+        )
+    banner = run_capture(
+        [tools.ffmpeg, "-hide_banner", "-i", video_path], timeout=30
+    ).stderr
+    if "Video: hevc" not in banner or "hvc1" not in banner:
+        raise ValueError(f"锁屏壁纸档视频不是 HEVC(hvc1)：{video_path.name}")
+    if "Audio:" in banner:
+        raise ValueError(f"锁屏壁纸档视频不应包含音频轨：{video_path.name}")
+    decode = run_capture(
+        [tools.ffmpeg, "-v", "error", "-xerror", "-i", video_path, "-f", "null", "-"],
+        timeout=60,
+    )
+    if decode.returncode != 0:
+        lines = [line for line in decode.stderr.strip().splitlines() if line]
+        detail = lines[-1][:200] if lines else f"FFmpeg 退出代码 {decode.returncode}"
+        raise ValueError(f"锁屏壁纸档视频无法完整解码：{video_path.name}（{detail}）")
+    video_info = probe_video(video_path, tools)
+    if (video_info.width, video_info.height) != (WALLPAPER_WIDTH, WALLPAPER_HEIGHT):
+        raise ValueError(
+            "锁屏壁纸档视频尺寸不是 1080×1920："
+            f"{video_info.width}x{video_info.height}"
+        )
+    if not 1.0 <= video_info.duration <= 1.1:
+        # 配方规定 60 帧、容器时长 1.05 秒。注意不能用平均帧率判断：
+        # 最后一帧故意拉长到 30 ticks，avg_frame_rate 会算成 58.06。
+        raise ValueError(f"锁屏壁纸档视频时长不是 1.0~1.1 秒：{video_info.duration:.3f}")
+    frames = _video_frame_count(tools, video_path)
+    if frames is not None and frames != WALLPAPER_FRAMES:
+        raise ValueError(f"锁屏壁纸档视频帧数不是 60 帧：{frames}")
+    return {
+        "asset_id": still_id,
+        "still_time": mov_info.still_time,
+        "size": f"{WALLPAPER_WIDTH}x{WALLPAPER_HEIGHT}",
+        "frames": frames if frames is not None else "unknown",
+        "codec": "HEVC(hvc1)",
+    }
 
 
 def main() -> None:

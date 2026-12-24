@@ -114,6 +114,16 @@ def _verify_outputs(
         raise ValueError("配对文件的资产标识不一致")
     if mov_info.sample_value != -1:
         raise ValueError("MOV 的封面定时样本无效")
+    if "wallpaper_photo" in paths and "wallpaper_video" in paths:
+        wallpaper_id = inspect_live_still(paths["wallpaper_photo"])
+        wallpaper_mov = inspect_live_mov(paths["wallpaper_video"])
+        if wallpaper_id != wallpaper_mov.asset_id:
+            raise ValueError("锁屏壁纸档的配对标识不一致")
+        if wallpaper_mov.sample_value != -1:
+            raise ValueError("锁屏壁纸档的封面定时样本无效")
+        expected = WALLPAPER_COVER_FRAME / 60
+        if abs(wallpaper_mov.still_time - expected) > 0.05:
+            raise ValueError("锁屏壁纸档的主照片不在片段正中")
 
 
 def _instructions(stem: str, still_ext: str = "jpg") -> str:
@@ -365,7 +375,13 @@ class Converter:
             )
             if use_heic:
                 # HEIC 转换保留 EXIF，MakerNote 与内容标识都活下来。
-                write_heic_still(common_jpeg, paths["iphone_photo"])
+                # sips 失败时 write_heic_still 会回退写出同名 JPEG 并返回实际路径，
+                # 这里必须接住返回值，后续 manifest / 说明 / 壁纸档都按真实格式走。
+                still_path = write_heic_still(common_jpeg, paths["iphone_photo"])
+                if still_path != paths["iphone_photo"]:
+                    paths["iphone_photo"] = still_path
+                    paths["wallpaper_photo"] = paths["wallpaper_photo"].with_suffix(".jpg")
+                    use_heic = False
             else:
                 shutil.copy2(common_jpeg, paths["iphone_photo"])
             self.apple_mov_fn(
@@ -435,7 +451,7 @@ class Converter:
                     wallpaper_jpeg = temp_dir / ".wallpaper.jpg"
                     shutil.copy2(common_jpeg, wallpaper_jpeg)
                     if use_heic:
-                        write_heic_still(
+                        paths["wallpaper_photo"] = write_heic_still(
                             wallpaper_jpeg, paths["wallpaper_photo"]
                         )
                         wallpaper_jpeg.unlink(missing_ok=True)
@@ -513,6 +529,13 @@ class Converter:
                     "cover_time": options.cover_time,
                     "mute": options.mute,
                     "quality": options.quality,
+                    "aspect": options.aspect,
+                    "heic": bool(options.heic),
+                    "lock_screen_wallpaper": bool(options.lock_screen_wallpaper),
+                    "long_exposure": bool(options.long_exposure),
+                    "cover_image": (
+                        options.cover_image.name if options.cover_image else ""
+                    ),
                 },
                 "video": {
                     "duration": info.duration,

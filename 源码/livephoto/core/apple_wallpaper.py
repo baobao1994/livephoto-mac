@@ -356,6 +356,31 @@ def _is_video_track(trak_content: bytes) -> bool:
     return False
 
 
+def _tkhd_layout(trak_content: bytes) -> tuple[int, int, int]:
+    """读出一条 trak 的 tkhd：返回 (version, track_id, duration 偏移)。
+
+    偏移相对 ``trak_content``（不含 trak 头）。tkhd 的字段排布：
+    v0 —— box 头(8) + version/flags(4) + creation(4) + modification(4)
+          + track_ID(4) + reserved(4) + duration(4)；
+    v1 —— box 头(8) + version/flags(4) + creation(8) + modification(8)
+          + track_ID(4) + reserved(4) + duration(8)。
+    """
+    for sub in _children(trak_content):
+        if sub.type != b"tkhd":
+            continue
+        version = trak_content[sub.start + 8]
+        if version == 1:
+            track_id = int.from_bytes(
+                trak_content[sub.start + 28 : sub.start + 32], "big"
+            )
+            return version, track_id, sub.start + 36
+        track_id = int.from_bytes(
+            trak_content[sub.start + 20 : sub.start + 24], "big"
+        )
+        return version, track_id, sub.start + 28
+    raise ValueError("轨道缺少 tkhd")
+
+
 def _patch_video_track(trak_content: bytes) -> bytes:
     """改写视频轨：时间基 600、时长 620、stts 换成壁纸配方。
 
@@ -393,26 +418,18 @@ def _patch_video_track(trak_content: bytes) -> bytes:
         trak = bytes(patched)
 
         # tkhd：时长与 mvhd 对齐（movie 时间基 600 下的 630 ticks）。
-        tkhd_offset = None
-        for sub in _children(trak):
-            if sub.type == b"tkhd":
-                tkhd_offset = sub.start
-                break
-        if tkhd_offset is None:
-            raise ValueError("视频轨缺少 tkhd")
+        # 注意不能碰 track_ID——它是槽位固定的字段，写歪会把轨道号改成 630。
+        tkhd_version, _, tkhd_duration_at = _tkhd_layout(trak)
         patched = bytearray(trak)
-        # tkhd: version/flags(4) + creation(4) + modification(4)
-        #      + track_ID(4) + reserved(4) + duration(4)
-        duration_at = tkhd_offset + 4 + 4 + 4 + 4 + 4
-        struct.pack_into(">I", patched, duration_at, WALLPAPER_MVHD_DURATION)
+        if tkhd_version == 1:
+            struct.pack_into(">Q", patched, tkhd_duration_at, WALLPAPER_MVHD_DURATION)
+        else:
+            struct.pack_into(">I", patched, tkhd_duration_at, WALLPAPER_MVHD_DURATION)
         trak = bytes(patched)
 
         # edts：删掉。原编辑列表是按旧时间基算的，时间基改了之后
         # 它的时长与媒体时间都不再成立（参考实现同样直接丢弃）。
-        for sub in _children(trak):
-            if sub.type == b"edts":
-                trak = _replace_in_children(trak, b"edts", b"edts", b"")
-                break
+        trak = _replace_in_tree(trak, b"edts", b"")
 
         # stts 在 minf/stbl 里，需要两层替换。
         stbl_content = None
@@ -497,13 +514,8 @@ def write_wallpaper_mov(
         if child.type != b"trak":
             continue
         trak = moov_content[child.payload_start : child.end]
-        for sub in _children(trak):
-            if sub.type != b"tkhd":
-                continue
-            tkhd = trak[sub.payload_start : sub.end]
-            version = tkhd[4]
-            position = sub.payload_start + (20 if version == 1 else 28)
-            max_id = max(max_id, int.from_bytes(trak[position : position + 4], "big"))
+        _, track_id, _ = _tkhd_layout(trak)
+        max_id = max(max_id, track_id)
 
     info_track_id = max_id + 1
     still_track_id = max_id + 2

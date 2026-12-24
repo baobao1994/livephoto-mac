@@ -13,11 +13,16 @@ PhotoKit 真实创建一次资产，再读回资产的 ``mediaSubtypes``：
 同时会跑一个对照组：拿同一张静图配一个无关的 MOV。正确配对必须通过、
 错误配对必须被拒，两个条件同时成立才算验证通过。
 
+manifest 里带锁屏壁纸档（``wallpaper_photo`` / ``wallpaper_video``）时，
+默认把两套配对都验一遍；也可以用 ``--pair`` 只验其中一套。
+
 用法：
     python scripts/verify_ios_livephoto.py <成品目录>
     python scripts/verify_ios_livephoto.py <成品目录> --device <模拟器名称>
+    python scripts/verify_ios_livephoto.py <成品目录> --pair wallpaper
 
 只支持 macOS 且需要安装 Xcode。非 macOS 环境会直接跳过，不算失败。
+指定的 ``--device`` 还没启动时，脚本会自动把它启动起来。
 """
 from __future__ import annotations
 
@@ -76,23 +81,41 @@ def _device_id(line: str) -> str:
     return match.group(1) if match else ""
 
 
-def pick_device(requested: str | None) -> str:
-    """选定模拟器：优先用已启动的，否则用名称匹配的。"""
-    listing = _simctl("list", "devices", "booted")
-    devices = listing.stdout
+def _match_device(requested: str | None, lines: list[str]) -> str:
+    """在一组 ``simctl list`` 输出里找设备：先精确匹配名称，再退回子串匹配。"""
+    candidates = [line for line in lines if _device_id(line)]
     if requested:
-        for line in devices.splitlines():
+        # 精确：行尾形如 "iPhone 18 Pro (UDID) (Booted)"，避免先命中 "iPhone 18 Pro Max"。
+        for line in candidates:
+            if re.search(rf"\s{re.escape(requested)}\s*\([0-9A-Fa-f-]{{36}}\)", line):
+                return _device_id(line)
+        for line in candidates:
             if requested in line:
-                identifier = _device_id(line)
-                if identifier:
-                    return identifier
-        raise VerificationError(f"没有找到名为 {requested} 的已启动模拟器")
-    for line in devices.splitlines():
-        if "(Booted)" in line and "iPhone" in line:
-            identifier = _device_id(line)
-            if identifier:
-                return identifier
-    raise VerificationError("没有已启动的 iOS 模拟器，请先在 Xcode 里启动一个")
+                return _device_id(line)
+        return ""
+    for line in candidates:
+        if "iPhone" in line:
+            return _device_id(line)
+    return ""
+
+
+def pick_device(requested: str | None) -> str:
+    """选定模拟器：已启动的优先；指定了名称但还没启动时自动启动它。"""
+    booted = _simctl("list", "devices", "booted").stdout.splitlines()
+    identifier = _match_device(requested, booted)
+    if identifier:
+        return identifier
+    if requested:
+        available = _simctl("list", "devices", "available").stdout.splitlines()
+        identifier = _match_device(requested, available)
+        if identifier:
+            _simctl("boot", identifier, check=False)
+            _simctl("bootstatus", identifier, "-b")
+            return identifier
+        raise VerificationError(f"没有找到名为 {requested} 的可用模拟器")
+    raise VerificationError(
+        "没有已启动的 iOS 模拟器，请先在 Xcode 里启动一个，或用 --device 指定名称自动启动"
+    )
 
 
 def build_app(build_dir: Path) -> Path:
@@ -191,7 +214,13 @@ def main() -> int:
         description="在 iOS 模拟器上验证 Apple Live Photo 成品"
     )
     parser.add_argument("bundle", type=Path, help="成品目录")
-    parser.add_argument("--device", help="模拟器名称，默认用已启动的第一个 iPhone")
+    parser.add_argument("--device", help="模拟器名称；未启动时自动启动，默认用已启动的第一个 iPhone")
+    parser.add_argument(
+        "--pair",
+        choices=("all", "main", "wallpaper"),
+        default="all",
+        help="验证哪套配对：all=主配对+壁纸档（默认，壁纸档不存在时只验主配对）",
+    )
     parser.add_argument(
         "--skip-control",
         action="store_true",
@@ -224,51 +253,72 @@ def main() -> int:
         return 0
 
     files = {item["role"]: item["name"] for item in manifest.get("files", [])}
-    still_name = files.get("iphone_photo")
-    movie_name = files.get("iphone_video")
-    if not still_name or not movie_name:
+    candidates = [
+        ("主配对", "iphone_photo", "iphone_video"),
+        ("锁屏壁纸档", "wallpaper_photo", "wallpaper_video"),
+    ]
+    if args.pair == "main":
+        selected_pairs = [candidates[0]]
+    elif args.pair == "wallpaper":
+        selected_pairs = [candidates[1]]
+    else:
+        selected_pairs = [
+            item for item in candidates if item[1] in files and item[2] in files
+        ]
+    for label, still_role, movie_role in selected_pairs:
+        if not files.get(still_role) or not files.get(movie_role):
+            print(f"manifest 里缺少 {label} 文件", file=sys.stderr)
+            return 2
+        still = bundle / files[still_role]
+        movie = bundle / files[movie_role]
+        if not still.is_file() or not movie.is_file():
+            print(f"{label} 文件缺失", file=sys.stderr)
+            return 2
+    if not selected_pairs:
         print("manifest 里缺少 iPhone 配对文件", file=sys.stderr)
-        return 2
-    still = bundle / still_name
-    movie = bundle / movie_name
-    if not still.is_file() or not movie.is_file():
-        print("iPhone 配对文件缺失", file=sys.stderr)
         return 2
 
     device = pick_device(args.device)
     print(f"使用模拟器：{device}")
 
     with tempfile.TemporaryDirectory(prefix="livephoto-ios-") as work:
-        app = build_app(Path(work))
-        result = run_once(device, app, still, movie)
-
-    print("\n成品验证：")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-
-    passed = bool(result.get("is_live_photo")) and bool(result.get("asset_created"))
-    if not passed:
-        print("\n验证未通过：iOS 没有把成品当成实况照片。", file=sys.stderr)
-        return 1
-
-    if not args.skip_control:
-        with tempfile.TemporaryDirectory(prefix="livephoto-ios-ctl-") as work:
-            control_movie = build_control_movie(movie, Path(work))
+        workdir = Path(work)
+        # 编译一次，所有配对与对照组共用，不再每组重编。
+        app = build_app(workdir)
+        for label, still_role, movie_role in selected_pairs:
+            still = bundle / files[still_role]
+            movie = bundle / files[movie_role]
+            result = run_once(device, app, still, movie)
+            print(f"\n{label} · 成品验证：")
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            passed = bool(result.get("is_live_photo")) and bool(result.get("asset_created"))
+            if not passed:
+                print(
+                    f"\n验证未通过：iOS 没有把{label}当成实况照片。",
+                    file=sys.stderr,
+                )
+                return 1
+            if args.skip_control:
+                continue
+            control_dir = workdir / f"control-{movie_role}"
+            control_dir.mkdir(parents=True, exist_ok=True)
+            control_movie = build_control_movie(movie, control_dir)
             if control_movie is None:
-                print("\n对照组跳过：找不到 ffmpeg 或无法生成对照 MOV。")
-            else:
-                app = build_app(Path(work))
-                control = run_once(device, app, still, control_movie)
-                rejected = not bool(control.get("asset_created"))
-                print("\n对照组（静图配无关 MOV）：")
-                print(json.dumps(control, ensure_ascii=False, indent=2))
-                if not rejected:
-                    print(
-                        "\n对照组未被拒绝，判定依据不可靠。", file=sys.stderr
-                    )
-                    return 1
-                print("\n对照组被 iOS 拒绝，判定依据成立。")
+                print(f"\n{label} · 对照组跳过：找不到 ffmpeg 或无法生成对照 MOV。")
+                continue
+            control = run_once(device, app, still, control_movie)
+            rejected = not bool(control.get("asset_created"))
+            print(f"\n{label} · 对照组（静图配无关 MOV）：")
+            print(json.dumps(control, ensure_ascii=False, indent=2))
+            if not rejected:
+                print("\n对照组未被拒绝，判定依据不可靠。", file=sys.stderr)
+                return 1
+            print(f"\n{label} · 对照组被 iOS 拒绝，判定依据成立。")
 
-    print("\niOS 模拟器验证通过：成品被系统识别为实况照片。")
+    if args.skip_control:
+        print("\niOS 模拟器验证通过：成品被系统识别为实况照片。")
+    else:
+        print("\niOS 模拟器验证通过：成品被系统识别为实况照片，且对照组被拒绝。")
     return 0
 
 

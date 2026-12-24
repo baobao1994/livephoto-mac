@@ -150,3 +150,65 @@ def test_free_space_check_is_silent_when_the_directory_cannot_be_measured(tmp_pa
     # 拿不到磁盘信息时不能因此阻断转换。
     missing = tmp_path / "not-created" / "deep"
     _ensure_free_space(missing, tmp_path / "source.mp4")
+
+
+def test_the_manifest_records_all_conversion_options(tmp_path: Path):
+    calls: list[str] = []
+    cover = tmp_path / "我的封面.jpg"
+    cover.write_bytes(b"cover")
+    converter = Converter(
+        Toolchain(Path("ffmpeg")), **fake_dependencies(calls)
+    )
+
+    bundle = converter.convert(
+        options(
+            tmp_path,
+            aspect="9:16",
+            cover_image=cover,
+            long_exposure=False,
+            heic=False,
+        )
+    )
+
+    import json
+
+    manifest = json.loads(bundle.manifest.read_text(encoding="utf-8"))
+    recorded = manifest["options"]
+    assert recorded["aspect"] == "9:16"
+    assert recorded["cover_image"] == "我的封面.jpg"
+    assert recorded["heic"] is False
+    assert recorded["lock_screen_wallpaper"] is False
+    assert recorded["long_exposure"] is False
+
+
+def test_a_failed_heic_conversion_falls_back_to_jpeg_consistently(
+    tmp_path: Path, monkeypatch
+):
+    import json
+    import shutil
+
+    calls: list[str] = []
+
+    def fake_heic(jpeg_source, output):
+        fallback = output.with_suffix(".jpg")
+        shutil.copy2(jpeg_source, fallback)
+        return fallback
+
+    monkeypatch.setattr("livephoto.core.pipeline.heic_supported", lambda: True)
+    monkeypatch.setattr("livephoto.core.pipeline.write_heic_still", fake_heic)
+    converter = Converter(
+        Toolchain(Path("ffmpeg")), **fake_dependencies(calls)
+    )
+
+    bundle = converter.convert(options(tmp_path, heic=True))
+
+    photo = bundle.by_role("iphone_photo")
+    assert photo is not None and photo.name == "来源.jpg" and photo.is_file()
+    assert not list(bundle.directory.glob("*.heic"))
+    manifest = json.loads(bundle.manifest.read_text(encoding="utf-8"))
+    assert manifest["still_format"] == "jpeg"
+    assert "来源.jpg" in bundle.instructions.read_text(encoding="utf-8")
+    # 配对资产包与 manifest 文件清单都必须跟着回退后的 .jpg 走。
+    assert (bundle.directory / "来源.pvt" / "来源.jpg").is_file()
+    names = {item["role"]: item["name"] for item in manifest["files"]}
+    assert names["iphone_photo"] == "来源.jpg"

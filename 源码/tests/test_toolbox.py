@@ -4,7 +4,13 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from livephoto.core.apple import inspect_live_jpeg, write_live_jpeg, write_live_mov
+from livephoto.core.apple import (
+    inspect_live_jpeg,
+    inspect_live_still,
+    write_live_jpeg,
+    write_live_mov,
+)
+from livephoto.core.heic import read_still_exif, write_heic_still
 from livephoto.core.toolbox import (
     ToolError,
     copy_meta,
@@ -163,3 +169,75 @@ def test_copy_meta_moves_exif_onto_another_image(tmp_path: Path):
 def test_copy_meta_reports_a_missing_file(tmp_path: Path):
     with pytest.raises(ToolError, match="找不到文件"):
         copy_meta(tmp_path / "missing.jpg", tmp_path / "also-missing.jpg", tmp_path / "o")
+
+
+def _make_heic_pair(tmp_path: Path, asset_id: str = ASSET_ID) -> tuple[Path, Path]:
+    """造一对 HEIC 静图 + MOV；没有 sips 的环境直接跳过。"""
+    jpeg = tmp_path / "photo.jpg"
+    Image.new("RGB", (32, 18), (30, 120, 210)).save(jpeg, quality=92)
+    write_live_jpeg(jpeg, jpeg, asset_id)
+    still = tmp_path / "photo.heic"
+    if write_heic_still(jpeg, still) != still:
+        pytest.skip("需要 macOS sips 才能生成 HEIC")
+    movie = tmp_path / "photo.mov"
+    _encode_movie(movie)
+    write_live_mov(movie, movie, asset_id, 0.5, 1.0)
+    return still, movie
+
+
+def test_repair_fixes_a_broken_heic_pair_without_re_encoding(tmp_path: Path):
+    still, _movie = _make_heic_pair(tmp_path, asset_id=OTHER_ID)
+    movie = tmp_path / "photo.mov"
+    write_live_mov(movie, movie, ASSET_ID, 0.5, 1.0)
+
+    report = repair(still, tmp_path / "fixed")
+
+    assert report["repaired"] is True
+    assert report["previous_identifier"] == OTHER_ID
+    assert report["identifier"] == ASSET_ID
+    fixed = tmp_path / "fixed" / "photo.heic"
+    assert inspect_live_still(fixed) == ASSET_ID
+    # 原地改 UUID，不重新编码画面：文件大小不变。
+    assert fixed.stat().st_size == still.stat().st_size
+
+
+def test_repair_leaves_a_healthy_heic_pair_alone(tmp_path: Path):
+    still, _movie = _make_heic_pair(tmp_path)
+    report = repair(still, tmp_path / "fixed")
+    assert report["repaired"] is False
+
+
+def test_copy_meta_reads_exif_from_a_heic_donor(tmp_path: Path):
+    donor_jpeg = tmp_path / "donor.jpg"
+    exif = Image.Exif()
+    exif[0x010F] = "Donor"
+    exif[0x0110] = "Model X"
+    Image.new("RGB", (32, 18), (1, 2, 3)).save(donor_jpeg, exif=exif)
+    donor = tmp_path / "donor.heic"
+    if write_heic_still(donor_jpeg, donor) != donor:
+        pytest.skip("需要 macOS sips 才能生成 HEIC")
+    target = tmp_path / "target.jpg"
+    Image.new("RGB", (32, 18), (9, 9, 9)).save(target)
+
+    copy_meta(donor, target, tmp_path / "out", include=("exif",))
+
+    moved = Image.open(tmp_path / "out" / "target.jpg").getexif()
+    assert moved.get(0x010F) == "Donor"
+    assert moved.get(0x0110) == "Model X"
+
+
+def test_copy_meta_writes_exif_into_a_heic_target(tmp_path: Path):
+    donor = tmp_path / "donor.jpg"
+    exif = Image.Exif()
+    exif[0x0110] = "Model X"
+    Image.new("RGB", (32, 18), (1, 2, 3)).save(donor, exif=exif)
+    target_jpeg = tmp_path / "target_src.jpg"
+    Image.new("RGB", (32, 18), (9, 9, 9)).save(target_jpeg)
+    target = tmp_path / "target.heic"
+    if write_heic_still(target_jpeg, target) != target:
+        pytest.skip("需要 macOS sips 才能生成 HEIC")
+
+    copy_meta(donor, target, tmp_path / "out", include=("exif",))
+
+    written = read_still_exif(tmp_path / "out" / "target.heic")
+    assert written.get(0x0110) == "Model X"

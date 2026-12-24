@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import struct
+import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -212,6 +213,43 @@ def write_live_jpeg(
             save_args["icc_profile"] = original.info["icc_profile"]
         image.save(output, **save_args)
     output.write_bytes(_patch_maker_note_type(output.read_bytes()))
+
+
+def rewrite_live_still_identifier(source: Path, output: Path, asset_id: str) -> None:
+    """把静图的 Apple 配对标识改写成 ``asset_id``，保持载体格式不变。
+
+    JPEG 走 Pillow 重写 EXIF；HEIC 的 MakerNote 里是等长的 ASCII UUID，
+    直接在字节层原地替换，不重新编码画面、也不动其他 EXIF 字段。
+    HEIC 里没有可改写的 MakerNote 时，退回"解码 → 带新 MakerNote 重写 →
+    用 sips 编回 HEIC"。
+    """
+    canonical = _canonical_asset_id(asset_id)
+    data = source.read_bytes()
+    if source.suffix.lower() in {".heic", ".heif"} or data[4:12] == b"ftypheic":
+        from .heic import convert_to_heic, decode_still_to_png, heic_supported
+
+        try:
+            old_id = inspect_live_still(source)
+        except ValueError:
+            old_id = ""
+        old_bytes = old_id.encode("ascii")
+        new_bytes = canonical.encode("ascii")
+        if old_bytes and len(old_bytes) == len(new_bytes) and old_bytes in data:
+            output.write_bytes(data.replace(old_bytes, new_bytes))
+            if inspect_live_still(output) == canonical:
+                return
+        if not heic_supported():
+            raise ValueError(
+                "HEIC 里没有可改写的 Apple MakerNote，且当前系统无法编出新的 HEIC"
+            )
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            png = decode_still_to_png(source, work / "frame.png")
+            jpeg = work / "frame.jpg"
+            write_live_jpeg(png, jpeg, canonical)
+            convert_to_heic(jpeg, output)
+        return
+    write_live_jpeg(source, output, canonical)
 
 
 def _parse_apple_makernote(note: bytes) -> str:

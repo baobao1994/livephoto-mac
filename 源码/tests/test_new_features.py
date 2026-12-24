@@ -19,6 +19,8 @@ from livephoto.core.transcode import (
     build_cover_image_command,
     build_transcode_command,
     build_video_filter,
+    build_wallpaper_transcode_command,
+    h264_level,
 )
 from livephoto.core.models import VideoInfo
 
@@ -120,8 +122,39 @@ def test_cover_image_command_reuses_the_video_filter(tmp_path: Path):
 def test_video_filter_crops_to_the_requested_aspect():
     info = VideoInfo(6.0, 1280, 720, 30.0, True)
     video_filter = build_video_filter("9:16", info)
+    # 没有 force_original_aspect_ratio=increase 的话，scale=404:720
+    # 会把 1280x720 直接压扁，而不是居中裁切。
+    assert "force_original_aspect_ratio=increase" in video_filter
     assert "crop=404:720" in video_filter
     assert video_filter.endswith("setsar=1")
+
+
+def test_the_wallpaper_transcode_also_crops_instead_of_stretching():
+    info = VideoInfo(6.0, 1280, 720, 30.0, True)
+    command = build_wallpaper_transcode_command(
+        _options(), info, tools(), Path("out.mov"), width=1080, height=1920
+    )
+    video_filter = command[command.index("-vf") + 1]
+    assert "force_original_aspect_ratio=increase" in video_filter
+    assert "crop=1080:1920" in video_filter
+
+
+def test_h264_level_follows_the_output_resolution():
+    assert h264_level(1920, 1080) == "4.1"
+    assert h264_level(1080, 1920) == "4.1"
+    # 4K30 超出 level 4.1 的宏块预算，必须升到 5.1。
+    assert h264_level(3840, 2160) == "5.1"
+    assert h264_level(2160, 3840) == "5.1"
+
+
+def test_a_4k_source_gets_a_4k_level_instead_of_hardcoded_41():
+    info = VideoInfo(6.0, 3840, 2160, 30.0, True)
+    command = build_transcode_command(_options(), info, tools(), Path("out.mp4"))
+    assert command[command.index("-level:v") + 1] == "5.1"
+
+    hd = VideoInfo(6.0, 1920, 1080, 30.0, True)
+    hd_command = build_transcode_command(_options(), hd, tools(), Path("out.mp4"))
+    assert hd_command[hd_command.index("-level:v") + 1] == "4.1"
 
 
 def test_video_filter_locks_the_original_ratio_to_the_source_size():
@@ -130,6 +163,7 @@ def test_video_filter_locks_the_original_ratio_to_the_source_size():
     # 即便保持原比例也必须锁死尺寸：用户自带的封面尺寸和视频往往不同，
     # 两条链必须落到同一尺寸，否则 iOS 会把静图拉伸变形。
     assert "scale=1280:720" in video_filter
+    assert "force_original_aspect_ratio=increase" in video_filter
     assert "crop=1280:720" in video_filter
 
 

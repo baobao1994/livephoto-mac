@@ -152,3 +152,46 @@ def test_the_pvt_package_is_produced_next_to_the_pair(tools: Toolchain, tmp_path
     assert (pvt / "src.jpg").is_file() or (pvt / "src.heic").is_file()
     assert (pvt / "src.mov").is_file()
     assert (pvt / "metadata.plist").is_file()
+
+
+def test_a_narrow_aspect_crops_the_center_instead_of_stretching(
+    tools: Toolchain, tmp_path: Path
+):
+    import subprocess
+
+    from PIL import ImageChops, ImageStat
+
+    from livephoto.core.heic import decode_still_to_png
+
+    source = encode_source(tools, tmp_path / "src.mp4")
+    bundle = convert(tools, source, tmp_path / "out", aspect="9:16", cover_time=1.0)
+
+    produced_path = decode_still_to_png(
+        bundle.by_role("iphone_photo"), tmp_path / "produced.png"
+    )
+    with Image.open(produced_path) as image:
+        produced = image.convert("RGB")
+    assert produced.size == (202, 360)
+
+    def source_frame(vf: str) -> Image.Image:
+        target = tmp_path / f"frame-{abs(hash(vf))}.png"
+        command = [
+            str(tools.ffmpeg), "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", "1.0", "-i", str(source), "-frames:v", "1",
+            "-vf", vf, "-update", "1", str(target),
+        ]
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr[-300:]
+        return Image.open(target).convert("RGB")
+
+    def mean_diff(other: Image.Image) -> float:
+        stat = ImageStat.Stat(ImageChops.difference(produced, other))
+        return sum(stat.mean) / 3
+
+    cropped = mean_diff(source_frame("crop=202:360"))
+    stretched = mean_diff(source_frame("scale=202:360:flags=lanczos"))
+    # 旧实现是直接 scale=202:360 把画面压扁；修复后应当贴近居中裁切。
+    assert cropped < 8, f"与居中裁切的平均像素差过大：{cropped:.2f}"
+    assert stretched > cropped * 3, (
+        f"成品更像被拉伸而不是裁切：裁切差 {cropped:.2f}，拉伸差 {stretched:.2f}"
+    )

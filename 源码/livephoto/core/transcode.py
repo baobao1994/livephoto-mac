@@ -33,15 +33,42 @@ SQUARE_PIXELS = (
 def build_video_filter(aspect: str, info: VideoInfo) -> str:
     """生成视频与封面共用的画面滤镜。
 
-    滤镜链固定为"缩放到目标尺寸 → 裁切 → 方形像素"。静图和动态部分必须用
-    同一条链、锁定到同一个尺寸，否则 iOS 会把静图拉伸变形——用户自带封面
-    的尺寸通常和视频完全不同，这条约束是必需的。
+    滤镜链固定为"等比缩放到覆盖目标尺寸 → 居中裁切 → 方形像素"。静图和
+    动态部分必须用同一条链、锁定到同一个尺寸，否则 iOS 会把静图拉伸变形——
+    用户自带封面的尺寸通常和视频完全不同，这条约束是必需的。
+
+    ``force_original_aspect_ratio=increase`` 不能省：没有它，
+    ``scale=w:h`` 会把画面直接压扁/拉长到目标尺寸，而不是居中裁切。
     """
     width, height = aspect_target_size(info.width, info.height, aspect, info.sar)
     return (
-        f"scale={width}:{height}:flags=lanczos,"
+        f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={width}:{height},setsar=1"
     )
+
+
+# H.264 level 的 MaxFS（每帧最大宏块数）与 MaxMBPS（每秒最大宏块数）。
+# 1080p30 落在 4.1；4K30（3840×2160）需要 5.1，硬写 4.1 属于不合规码流。
+_H264_LEVEL_LIMITS: tuple[tuple[str, int, int], ...] = (
+    ("4.1", 8_192, 245_760),
+    ("4.2", 8_704, 522_240),
+    ("5.0", 22_080, 589_824),
+    ("5.1", 36_864, 983_040),
+    ("5.2", 36_864, 2_073_600),
+    ("6.0", 139_264, 4_177_920),
+    ("6.1", 139_264, 8_355_840),
+    ("6.2", 139_264, 16_711_680),
+)
+
+
+def h264_level(width: int, height: int, fps: float = OUTPUT_FPS) -> str:
+    """按分辨率与帧率挑选能满足规格的最小 H.264 level。"""
+    frame_mbs = ((width + 15) // 16) * ((height + 15) // 16)
+    mbs_per_second = frame_mbs * fps
+    for level, max_frame_mbs, max_mbs_per_second in _H264_LEVEL_LIMITS:
+        if frame_mbs <= max_frame_mbs and mbs_per_second <= max_mbs_per_second:
+            return level
+    return _H264_LEVEL_LIMITS[-1][0]
 
 
 class TranscodeError(RuntimeError):
@@ -61,6 +88,9 @@ def build_transcode_command(
     hwaccel: str | None = None,
 ) -> list[str]:
     preset, crf = QUALITY[options.quality]
+    width, height = aspect_target_size(
+        info.width, info.height, options.aspect, info.sar
+    )
     command = [
         str(toolchain.ffmpeg),
         "-hide_banner",
@@ -88,7 +118,7 @@ def build_transcode_command(
         "-profile:v",
         "high",
         "-level:v",
-        "4.1",
+        h264_level(width, height),
         "-pix_fmt",
         "yuv420p",
         "-r",
@@ -154,7 +184,7 @@ def build_wallpaper_transcode_command(
         "-map",
         "0:v:0",
         "-vf",
-        f"scale={width}:{height}:flags=lanczos,crop={width}:{height},setsar=1",
+        f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1",
         "-frames:v",
         str(WALLPAPER_FRAME_COUNT),
         "-c:v",
