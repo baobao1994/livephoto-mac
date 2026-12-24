@@ -19,6 +19,13 @@ ASPECT_RATIOS: dict[str, float | None] = {
 }
 ASPECT_ORDER = ("original", "9:16", "1:1", "16:9", "3:4")
 
+# 锁屏动态壁纸档支持的刷新率。60Hz 通用，120Hz 对应 ProMotion 机型。
+WALLPAPER_FPS_CHOICES = (60, 120)
+# 默认壁纸档尺寸（通用 1080×1920 竖屏）。
+DEFAULT_WALLPAPER_WIDTH = 1080
+DEFAULT_WALLPAPER_HEIGHT = 1920
+DEFAULT_WALLPAPER_FPS = 60
+
 MIN_CLIP_DURATION = 1.0
 MAX_CLIP_DURATION = 15.0
 # iOS 判定实况照片能否作为锁屏动态壁纸时，要求主照片前后都有足够动态。
@@ -181,9 +188,12 @@ class ConversionOptions:
     # 静图用 HEIC（iPhone 相机原生格式，同画质体积约为 JPEG 的三分之一）。
     # 默认开启：目标平台是 iOS，HEIC 才是系统原生形态。
     heic: bool = True
-    # 额外生成一套锁屏动态壁纸档（1080x1920 / 60fps / HEVC）。
-    # 这是可选产物，主产物仍是通用实况照片。
+    # 额外生成一套锁屏动态壁纸档（HEVC）。默认通用 1080x1920 / 60fps；
+    # 可按机型改分辨率、按屏幕刷新率改 60/120fps（120 需要 ProMotion 机型）。
     lock_screen_wallpaper: bool = False
+    wallpaper_width: int = DEFAULT_WALLPAPER_WIDTH
+    wallpaper_height: int = DEFAULT_WALLPAPER_HEIGHT
+    wallpaper_fps: int = DEFAULT_WALLPAPER_FPS
 
     def validate(self, source_duration: float) -> None:
         _validate_clip(
@@ -198,6 +208,18 @@ class ConversionOptions:
             raise ValueError("画面比例无效")
         if self.cover_image is not None and not self.cover_image.is_file():
             raise ValueError("找不到指定的封面图片")
+        if self.lock_screen_wallpaper:
+            if (
+                self.wallpaper_width < 240
+                or self.wallpaper_height < 240
+                or self.wallpaper_width > 4320
+                or self.wallpaper_height > 7680
+                or self.wallpaper_width % 2
+                or self.wallpaper_height % 2
+            ):
+                raise ValueError("锁屏壁纸分辨率无效（宽高需为 240~7680 之间的偶数）")
+            if self.wallpaper_fps not in WALLPAPER_FPS_CHOICES:
+                raise ValueError("锁屏壁纸刷新率只支持 60 或 120 fps")
 
 
 @dataclass(frozen=True, slots=True)

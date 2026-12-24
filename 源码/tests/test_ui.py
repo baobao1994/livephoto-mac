@@ -177,7 +177,7 @@ def test_async_video_probe_keeps_worker_alive_until_result(
         window.close()
 
 
-def test_time_sliders_and_spin_boxes_stay_synchronized(app, tmp_path: Path):
+def test_time_spin_boxes_and_recommended_cover_stay_synchronized(app, tmp_path: Path):
     source = tmp_path / "input.mp4"
     source.write_bytes(b"video")
     window = MainWindow()
@@ -185,13 +185,55 @@ def test_time_sliders_and_spin_boxes_stay_synchronized(app, tmp_path: Path):
     window.output_edit.setText(str(tmp_path / "out"))
     window.apply_video_info(VideoInfo(10.0, 1280, 720, 30.0, False))
 
-    window.start_slider.setValue(2000)
-    assert window.start_spin.value() == 2.0
+    assert not hasattr(window, "start_slider")
+    assert not hasattr(window, "cover_slider")
+    window.start_spin.setValue(2.0)
     assert window.cover_spin.value() == pytest.approx(3.5)
+    # 手动改封面后就不再跟随推荐位置；调整时长时只做范围收敛。
     window.cover_spin.setValue(4.0)
-    assert window.cover_slider.value() == 4000
     window.duration_spin.setValue(2.0)
     assert window.cover_spin.maximum() == 4.0
+    assert window.cover_spin.value() == pytest.approx(4.0)
+    assert window.player.timeline.property("hasRange") is True
+    assert window.player.timeline.marks() == pytest.approx((2.0, 4.0, 4.0, 10.0))
+    window.close()
+
+
+def test_player_cover_selection_and_restore_recommended(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(10.0, 1280, 720, 30.0, False))
+
+    assert window.player.windowTitle() == ""
+    assert window.player.scope == "segment"
+    assert window.player.timeline.isEnabled() is True
+    # 默认封面在片段正中（推荐位置），此时「恢复推荐封面」不可点。
+    assert window.cover_spin.value() == pytest.approx(1.5)
+    assert window.recommended_cover_button.isEnabled() is False
+    assert "推荐封面" in window.cover_hint_label.text()
+
+    # 播放器里把当前位置设为封面：封面时刻更新，并退出自定义图片模式。
+    window._set_cover_from_position(2.0)
+    assert window.cover_spin.value() == pytest.approx(2.0)
+    assert window.recommended_cover_button.isEnabled() is True
+    assert "安全区" in window.cover_hint_label.text()
+
+    # 靠近片段边缘时给出锁屏壁纸风险提示。
+    window.cover_spin.setValue(0.1)
+    assert window.cover_hint_label.property("warning") is True
+    assert "靠近片段边缘" in window.cover_hint_label.text()
+
+    # 点击缩略图把播放器 seek 到对应时间。
+    window.preview_strip.thumb_clicked.emit("cover")
+    assert window.player.current_position() == pytest.approx(0.1, abs=0.02)
+
+    window.recommended_cover_button.click()
+    assert window.cover_spin.value() == pytest.approx(1.5)
+    assert window.cover_hint_label.property("warning") is False
+    assert window.recommended_cover_button.isEnabled() is False
     window.close()
 
 
@@ -497,7 +539,8 @@ def test_preview_strip_tracks_times_aspect_and_slider_values(app, tmp_path: Path
     strip = window.preview_strip
 
     assert strip.captions["start"].text() == "起点 00:00.00"
-    assert strip.captions["cover"].text() == "封面 00:01.50"
+    # 默认封面在片段正中（推荐位置），文案带「· 推荐」。
+    assert strip.captions["cover"].text() == "封面 00:01.50 · 推荐"
     assert strip.captions["end"].text() == "结束 00:03.00"
     thumb = strip.thumbs["start"]
     assert thumb.width() > thumb.height()
@@ -505,13 +548,13 @@ def test_preview_strip_tracks_times_aspect_and_slider_values(app, tmp_path: Path
 
     window.start_spin.setValue(2.0)
     assert strip.captions["start"].text() == "起点 00:02.00"
-    assert strip.captions["cover"].text() == "封面 00:03.50"
+    assert strip.captions["cover"].text() == "封面 00:03.50 · 推荐"
     assert strip.captions["end"].text() == "结束 00:05.00"
-    assert window.start_value_label.text() == "00:02.00"
-    assert window.cover_value_label.text() == "00:03.50"
+    assert window.player.current_position() == pytest.approx(2.0)
 
     window.duration_spin.setValue(2.0)
     assert strip.captions["end"].text() == "结束 00:04.00"
+    assert strip.captions["cover"].text() == "封面 00:03.00 · 推荐"
 
     window.aspect_combo.setCurrentIndex(1)  # 竖屏 9:16
     assert strip.captions["cover"].property("accent") is True
@@ -528,14 +571,20 @@ def test_preview_marks_custom_cover_image(app, tmp_path: Path):
     assert pixmap.save(str(image))
 
     window = MainWindow()
+    # 未选图片时「选择图片」按钮应可用（修复：旧版把没有图片时也禁用导致永远选不了）。
+    assert window.cover_image_button.isEnabled() is True
+    assert window.use_cover_image_check.isEnabled() is False
     window._cover_image = image
     window.use_cover_image_check.setChecked(True)
     window._sync_cover_image_state(True)
     window._preview_timer.stop()
 
     strip = window.preview_strip
-    assert strip.captions["cover"].text() == "封面 自定义图片"
+    assert strip.captions["cover"].text() == "封面 · 自定义图片"
     assert strip.thumbs["cover"]._pixmap.isNull() is False
+    window.clear_cover_image()
+    assert window._cover_image is None
+    assert window.cover_image_clear.isEnabled() is False
     window.close()
 
 
@@ -617,4 +666,213 @@ def test_preview_extracts_frames_from_a_real_video(app, tmp_path: Path):
     # testsrc2 是动态彩条：起点、封面、结束三帧内容应各不相同。
     assert frames["start"].toImage() != frames["cover"].toImage()
     assert frames["cover"].toImage() != frames["end"].toImage()
+    window.close()
+
+
+def test_wallpaper_device_and_fps_selector_follows_phone_model(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(8.0, 1080, 1920, 30.0, True))
+    window._preview_timer.stop()
+
+    # 锁屏壁纸选项默认收起；勾选后才出现机型与刷新率选择。
+    assert window.extras_card.isHidden() is False
+    assert window.wallpaper_options.isHidden() is True
+    assert window.wallpaper_device_combo.currentData() == "generic"
+    assert window.wallpaper_fps_combo.currentData() == 60
+    window.wallpaper_check.setChecked(True)
+    assert window.wallpaper_options.isHidden() is False
+    assert "1080 × 1920" in window.wallpaper_hint_label.text()
+    assert "60 fps" in window.wallpaper_hint_label.text()
+    assert "锁屏壁纸（通用 1080 × 1920" in window.summary_extras_label.text()
+
+    # 切到 120Hz 机型：分辨率与刷新率自动跟随，摘要同步更新。
+    index = window.wallpaper_device_combo.findData("iphone-16-pro")
+    assert index >= 0
+    window.wallpaper_device_combo.setCurrentIndex(index)
+    assert window.wallpaper_fps_combo.currentData() == 120
+    assert "1206 × 2622" in window.wallpaper_hint_label.text()
+    assert "120 fps" in window.wallpaper_hint_label.text()
+    assert window.wallpaper_hint_label.property("warning") is False
+    assert "iPhone 16 Pro" in window.summary_extras_label.text()
+
+    options = window._build_conversion_options()
+    assert options[0].lock_screen_wallpaper is True
+    assert (options[0].wallpaper_width, options[0].wallpaper_height) == (1206, 2622)
+    assert options[0].wallpaper_fps == 120
+
+    # 给 60Hz 机型强选 120fps 会给出提示，但仍允许（兼容部分用户需求）。
+    index = window.wallpaper_device_combo.findData("iphone-16")
+    window.wallpaper_device_combo.setCurrentIndex(index)
+    assert window.wallpaper_fps_combo.currentData() == 60
+    assert (window._current_wallpaper_device().width, window._current_wallpaper_device().height) == (1180, 2556)
+    window.wallpaper_fps_combo.setCurrentIndex(window.wallpaper_fps_combo.findData(120))
+    assert window.wallpaper_hint_label.property("warning") is True
+    assert "不会更顺滑" in window.wallpaper_hint_label.text()
+
+    # 取消勾选后选项区收起，摘要回到「无」。
+    window.wallpaper_check.setChecked(False)
+    assert window.wallpaper_options.isHidden() is True
+    assert window.summary_extras_label.text() == "无"
+    window.close()
+
+
+def test_extras_card_visible_only_after_video_is_loaded(app):
+    window = MainWindow()
+    assert window.extras_card.isHidden() is True
+    assert window.summary_extras_label.text() == "无"
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    assert window.extras_card.isHidden() is False
+    window.long_exposure_check.setChecked(True)
+    assert window.summary_extras_label.text() == "长曝光照片"
+    window.wallpaper_check.setChecked(True)
+    assert "锁屏壁纸" in window.summary_extras_label.text()
+    assert "长曝光照片" in window.summary_extras_label.text()
+    window.close()
+
+
+def test_busy_state_pauses_and_disables_the_player(app):
+    window = MainWindow()
+    window.set_busy(True)
+    assert window.player.isEnabled() is False
+    assert window.wallpaper_check.isEnabled() is False
+    assert window.wallpaper_options.isEnabled() is False
+    window.set_busy(False)
+    assert window.player.isEnabled() is True
+    assert window.wallpaper_check.isEnabled() is True
+    window.close()
+
+
+def _make_testsrc_video(tmp_path: Path, seconds: float = 3.0, size: str = "160x90") -> Path:
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("需要 ffmpeg 才能测试播放器")
+    video = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30:duration={seconds}",
+            "-pix_fmt", "yuv420p", str(video),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    return video
+
+
+def _pump(app, predicate, timeout: float = 15.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.02)
+    app.processEvents()
+    return predicate()
+
+
+def test_video_player_plays_pauses_and_seeks_real_video(app, tmp_path: Path):
+    tools = Toolchain.discover()
+    video = _make_testsrc_video(tmp_path)
+    window = MainWindow()
+    window.input_edit.setText(str(video))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window._toolchain = tools
+    window.apply_video_info(VideoInfo(3.0, 160, 90, 30.0, False))
+
+    player = window.player
+    # 暂停定位会抽出当前帧，所以刚载入就能看到起点画面。
+    assert _pump(app, lambda: not player.stage._pixmap.isNull(), timeout=10), "载入后没有画出首帧"
+    assert player.current_position() == pytest.approx(0.0, abs=0.02)
+
+    # 播放：位置推进、画面持续更新。
+    player.play()
+    assert player.is_playing is True
+    started = time.monotonic()
+    assert _pump(app, lambda: player.current_position() > 0.25, timeout=8), "播放后进度没有推进"
+    assert time.monotonic() - started < 5.0
+    player.pause()
+    assert player.is_playing is False
+
+    # 拖动 / seek 到片段中间：时间与画面更新。
+    player.seek(2.0)
+    assert player.current_position() == pytest.approx(2.0, abs=0.02)
+    assert _pump(app, lambda: not player.stage._pixmap.isNull())
+    player.capture_cover_now()
+    assert window.cover_spin.value() == pytest.approx(2.0, abs=0.02)
+    window.close()
+
+
+def test_added_segment_seeks_player_to_its_own_start(app, tmp_path: Path):
+    tools = Toolchain.discover()
+    video = _make_testsrc_video(tmp_path, seconds=6.0)
+    window = MainWindow()
+    window.input_edit.setText(str(video))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window._toolchain = tools
+    window.apply_video_info(VideoInfo(6.0, 160, 90, 30.0, False))
+    window._preview_timer.stop()
+
+    window.start_spin.setValue(1.0)
+    window.add_segment()
+    assert window.segment_list.count() == 2
+    assert window.start_spin.value() == pytest.approx(4.0)
+    assert window.player.current_position() == pytest.approx(4.0, abs=0.02)
+    assert window.player.timeline.marks()[:2] == pytest.approx((4.0, 6.0))
+    assert _pump(app, lambda: not window.player.stage._pixmap.isNull(), timeout=10)
+
+    # 切回第一个片段也会重新定位并播放该片段范围。
+    window.segment_list.setCurrentRow(0)
+    assert window.player.current_position() == pytest.approx(1.0, abs=0.02)
+    assert window.player.timeline.marks()[:2] == pytest.approx((1.0, 4.0))
+
+    # 切到「整段视频」作用域后播放范围从 0 开始。
+    window.player.scope_full_button.click()
+    assert window.player.scope == "full"
+    window.close()
+
+
+def test_timeline_click_jumps_and_selected_drop_area_becomes_compact(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.resize(1340, 900)
+    window.show()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(10.0, 1920, 1080, 30.0, True))
+    window._preview_timer.stop()
+    app.processEvents()
+
+    # 选好视频后拖放区收成一条紧凑文件栏。
+    assert window.drop_area.property("hasFile") is True
+    assert window.drop_area.height() == 68
+    assert window.drop_area.text.text().startswith("已选择：")
+
+    # 点击时间轴中点应把播放位置跳到 5 秒附近（自绘轨道 + 自定义点击映射）。
+    timeline = window.player.timeline
+    QTest.mouseClick(
+        timeline,
+        Qt.MouseButton.LeftButton,
+        pos=QPoint(timeline.width() // 2, timeline.height() // 2),
+    )
+    assert window.player.current_position() == pytest.approx(5.0, abs=0.15)
+    window.close()
+
+
+def test_side_panel_middle_scrolls_instead_of_squashing_summary(app):
+    window = MainWindow()
+    window.resize(1040, 700)
+    window.show()
+    app.processEvents()
+    scroll = window.findChild(QScrollArea, "sideScroll")
+    assert scroll is not None
+    # 汇总标签有独立高度，不会在矮窗口里互相叠字。
+    assert window.summary_input_label.height() >= 15
+    assert window.summary_extras_label.height() >= 15
+    assert scroll.verticalScrollBar().maximum() >= 0
     window.close()

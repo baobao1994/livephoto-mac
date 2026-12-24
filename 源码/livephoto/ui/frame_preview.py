@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QObject, QRectF, QSize, QThread, Qt, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -45,13 +46,48 @@ END_PREVIEW_MARGIN = 0.1
 THUMB_RADIUS = 12.0
 _SLOT_TITLES = (("start", "起点"), ("cover", "封面"), ("end", "结束"))
 
+# 极少数情况下（ffmpeg 卡在系统 IO）等待超时：把线程从父控件摘下来交给这里，
+# 等它自然结束后再释放，避免父控件销毁时连带销毁仍在运行的 QThread 导致崩溃。
+_ORPHAN_THREADS: list[QThread] = []
 
-def _ratio_for(info: VideoInfo | None, aspect: str) -> float:
+
+def stop_worker_thread(thread: QThread | None, worker: object = None, wait_ms: int = 3000) -> None:
+    """取消后台抽帧并等待线程退出；超时就脱离父控件保活，绝不带崩界面。"""
+    if thread is None:
+        return
+    cancel = getattr(worker, "cancel", None)
+    if callable(cancel):
+        try:
+            cancel()
+        except Exception:
+            pass
+    if not thread.isRunning():
+        return
+    thread.quit()
+    if thread.wait(wait_ms):
+        return
+    thread.setParent(None)
+    _ORPHAN_THREADS.append(thread)
+
+    def _forget() -> None:
+        if thread in _ORPHAN_THREADS:
+            _ORPHAN_THREADS.remove(thread)
+
+    thread.finished.connect(_forget)
+
+
+def frame_ratio(info: VideoInfo | None, aspect: str) -> float:
+    """目标画幅的宽高比（无视频信息时按 16:9）。"""
     if info is not None and info.width > 0 and info.height > 0:
         width, height = aspect_target_size(info.width, info.height, aspect, info.sar)
         if height:
             return width / height
     return 16 / 9
+
+
+# 旧名字保留，内部调用方便。
+def _ratio_for(info: VideoInfo | None, aspect: str) -> float:
+    return frame_ratio(info, aspect)
 
 
 def _fit_box(ratio: float, box: tuple[int, int]) -> tuple[int, int]:
@@ -61,9 +97,16 @@ def _fit_box(ratio: float, box: tuple[int, int]) -> tuple[int, int]:
     return max(2, round(box_height * ratio)), box_height
 
 
+def frame_fit_size(
+    info: VideoInfo | None, aspect: str, box: tuple[int, int]
+) -> tuple[int, int]:
+    """把目标画幅塞进给定盒子（保持比例）后的像素尺寸。"""
+    return _fit_box(frame_ratio(info, aspect), box)
+
+
 def preview_thumb_size(info: VideoInfo | None, aspect: str) -> tuple[int, int]:
     """抽帧分辨率：贴合 EXTRACT_BOX 并保持目标画幅比例。"""
-    return _fit_box(_ratio_for(info, aspect), EXTRACT_BOX)
+    return frame_fit_size(info, aspect, EXTRACT_BOX)
 
 
 def build_preview_command(
@@ -120,6 +163,44 @@ class FramePreviewWorker(QObject):
         self.source = source
         self.times = dict(times)
         self.size = size
+        self._cancelled = threading.Event()
+        self._process_lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+
+    def cancel(self) -> None:
+        """线程安全地请求停止：终止当前 ffmpeg，并跳过尚未抽的帧。"""
+        self._cancelled.set()
+        with self._process_lock:
+            process = self._process
+        if process is not None and process.poll() is None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+
+    def _run_command(self, command: list[str]) -> None:
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return
+        with self._process_lock:
+            self._process = process
+            cancelled = self._cancelled.is_set()
+        try:
+            if cancelled:
+                process.terminate()
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        finally:
+            with self._process_lock:
+                self._process = None
 
     @Slot()
     def run(self) -> None:
@@ -128,16 +209,18 @@ class FramePreviewWorker(QObject):
             with tempfile.TemporaryDirectory(prefix="livephoto-preview-") as folder:
                 work = Path(folder)
                 for key, time in self.times.items():
+                    if self._cancelled.is_set():
+                        break
                     output = work / f"{key}.png"
                     command = build_preview_command(
                         self.toolchain, self.source, time, self.size, output
                     )
                     try:
-                        subprocess.run(
-                            command, capture_output=True, timeout=20, check=False
-                        )
+                        self._run_command(command)
                     except (OSError, subprocess.SubprocessError):
                         continue
+                    if self._cancelled.is_set():
+                        break
                     if output.is_file() and output.stat().st_size > 0:
                         try:
                             frames[key] = output.read_bytes()
@@ -148,17 +231,39 @@ class FramePreviewWorker(QObject):
 
 
 class ThumbImage(QWidget):
-    """自绘圆角缩略图：有图时按比例铺满裁切，没图时画占位底。"""
+    """自绘圆角缩略图：有图时按比例铺满裁切，没图时画占位底；可点击。"""
+
+    clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._pixmap = QPixmap()
         self._highlight = False
+        self._hover = False
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setFixedSize(THUMB_DEFAULT[0], THUMB_DEFAULT[1])
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
         return self.size()
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def set_size(self, width: int, height: int) -> None:
         if self.width() != width or self.height() != height:
@@ -210,7 +315,9 @@ class ThumbImage(QWidget):
             painter.setFont(font)
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "—")
         pen = QPen(QColor("#5B6CFF") if self._highlight else QColor("#DCE2EE"))
-        pen.setWidthF(2.0 if self._highlight else 1.0)
+        if self._hover and not self._highlight:
+            pen = QPen(QColor("#9AA8FF"))
+        pen.setWidthF(2.0 if (self._highlight or self._hover) else 1.0)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
@@ -233,7 +340,9 @@ class ThumbImage(QWidget):
 
 
 class FramePreviewStrip(QFrame):
-    """起点 / 封面 / 结束三格预览条（宽度自适应）。"""
+    """起点 / 封面 / 结束三格预览条（宽度自适应，点缩略图可跳转）。"""
+
+    thumb_clicked = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -245,9 +354,9 @@ class FramePreviewStrip(QFrame):
         outer.setSpacing(9)
         header = QHBoxLayout()
         header.setSpacing(8)
-        title = QLabel("画面预览")
+        title = QLabel("关键帧预览")
         title.setObjectName("previewTitle")
-        self.hint_label = QLabel("拖动时间、滑杆或切换画幅时会实时刷新")
+        self.hint_label = QLabel("点击缩略图跳到对应画面")
         self.hint_label.setObjectName("previewHint")
         header.addWidget(title)
         header.addStretch(1)
@@ -263,6 +372,8 @@ class FramePreviewStrip(QFrame):
             column.setSpacing(6)
             column.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             thumb = ThumbImage()
+            thumb.setToolTip(f"点击跳到{title_text}")
+            thumb.clicked.connect(lambda key=key: self.thumb_clicked.emit(key))
             caption = QLabel(f"{title_text} —")
             caption.setObjectName("thumbCaption")
             caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -302,15 +413,23 @@ class FramePreviewStrip(QFrame):
         aspect: str,
         info: VideoInfo | None,
         custom_cover: bool,
+        recommended: bool = False,
     ) -> None:
-        """同步时间文案、画幅比例与缩略图尺寸（不抽帧）。"""
+        """同步时间文案、画幅比例与缩略图尺寸（不抽帧）。
+
+        ``recommended`` 为真时封面文案带「推荐」角标（表示当前封面就是片段正中）。
+        """
         self._ratio = _ratio_for(info, aspect)
         self._fit_thumbs()
         self._custom_cover = custom_cover
         self.thumbs["cover"].set_highlight(True)
         self.captions["start"].setText(f"起点 {format_time(max(0.0, start))}")
         if custom_cover:
-            self.captions["cover"].setText("封面 自定义图片")
+            self.captions["cover"].setText("封面 · 自定义图片")
+        elif recommended:
+            self.captions["cover"].setText(
+                f"封面 {format_time(max(0.0, cover))} · 推荐"
+            )
         else:
             self.captions["cover"].setText(f"封面 {format_time(max(0.0, cover))}")
         self.captions["end"].setText(

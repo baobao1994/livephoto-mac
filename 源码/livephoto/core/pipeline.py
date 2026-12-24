@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .apple import inspect_live_mov, inspect_live_still, write_live_jpeg, write_live_mov
 from .apple_pvt import pvt_directory_name, write_pvt
-from .apple_wallpaper import write_wallpaper_mov
+from .apple_wallpaper import wallpaper_recipe, write_wallpaper_mov
 from .capture import format_quicktime_datetime, parse_creation_time
 from .heic import heic_supported, write_heic_still
 from .macos_photos import photos_validate_supported, validate_live_photo_pair
@@ -52,11 +52,13 @@ SPACE_RESERVE_BYTES = 100 * 1024 * 1024
 # 写入 MOV 的软件标识，让成品看起来像由这个工具生成。
 SOFTWARE_NAME = "Video to Live Photo"
 
-# 锁屏动态壁纸档的固定参数。
-# iOS 对壁纸有分辨率上限（社区实测约 1080p），画幅按竖屏 9:16 走。
+# 锁屏动态壁纸档的默认参数（通用档）。
+# 具体机型与刷新率由 ConversionOptions.wallpaper_* 决定：
+# 分辨率取机型屏幕像素（宽高取偶），刷新率 60/120fps。
 WALLPAPER_WIDTH = 1080
 WALLPAPER_HEIGHT = 1920
-# 主照片固定在第 30 帧（0.5 秒处，即 1 秒片段的正中间）。
+# 主照片固定在 0.5 秒处（片段正中）：60fps 时是第 30 帧，120fps 时是第 60 帧。
+WALLPAPER_STILL_TIME = 0.5
 WALLPAPER_COVER_FRAME = 30
 
 
@@ -121,7 +123,7 @@ def _verify_outputs(
             raise ValueError("锁屏壁纸档的配对标识不一致")
         if wallpaper_mov.sample_value != -1:
             raise ValueError("锁屏壁纸档的封面定时样本无效")
-        expected = WALLPAPER_COVER_FRAME / 60
+        expected = WALLPAPER_STILL_TIME
         if abs(wallpaper_mov.still_time - expected) > 0.05:
             raise ValueError("锁屏壁纸档的主照片不在片段正中")
 
@@ -400,10 +402,16 @@ class Converter:
             check_cancel()
 
             # --- 可选的锁屏动态壁纸档 ---
-            # 这是一套独立的产物：1080x1920 / 60fps / HEVC(hvc1)，
-            # 带 live-photo-info 与 still-image-transform 两条元数据轨。
+            # 这是一套独立的产物：HEVC(hvc1)，带 live-photo-info 与
+            # still-image-transform 两条元数据轨；分辨率与刷新率按机型档位，
+            # 默认通用 1080x1920 / 60fps。
             # 主照片固定落在片段正中——iOS 判定壁纸动画时要求前后都有动态。
             if options.lock_screen_wallpaper:
+                wallpaper_width = options.wallpaper_width
+                wallpaper_height = options.wallpaper_height
+                wallpaper_fps = options.wallpaper_fps
+                wallpaper_recipe_obj = wallpaper_recipe(wallpaper_fps)
+                wallpaper_cover_frame = wallpaper_recipe_obj.cover_frame
                 report(72, "生成锁屏动态壁纸档")
                 wallpaper_video = temp_dir / ".wallpaper.mp4"
                 wallpaper_frame = temp_dir / ".wallpaper.png"
@@ -415,8 +423,9 @@ class Converter:
                             info,
                             self.toolchain,
                             wallpaper_video,
-                            width=WALLPAPER_WIDTH,
-                            height=WALLPAPER_HEIGHT,
+                            width=wallpaper_width,
+                            height=wallpaper_height,
+                            fps=wallpaper_fps,
                         ),
                         options.duration,
                         progress=lambda fraction: report(
@@ -425,12 +434,12 @@ class Converter:
                         cancel=cancel,
                     )
                     check_cancel()
-                    # 封面取正中间那一帧（0.5 秒处），与 iOS 的要求一致。
+                    # 封面取正中那一帧（0.5 秒处），与 iOS 的要求一致。
                     self.ffmpeg_fn(
                         build_cover_command(
                             self.toolchain,
                             wallpaper_video,
-                            WALLPAPER_COVER_FRAME,
+                            wallpaper_cover_frame,
                             wallpaper_frame,
                         ),
                         1.0,
@@ -462,8 +471,9 @@ class Converter:
                         wallpaper_video,
                         paths["wallpaper_video"],
                         wallpaper_asset_id,
-                        WALLPAPER_WIDTH,
-                        WALLPAPER_HEIGHT,
+                        wallpaper_width,
+                        wallpaper_height,
+                        fps=wallpaper_fps,
                         make=info.make or "Apple",
                         model=info.model or "Video to Live Photo",
                         software=SOFTWARE_NAME,
@@ -532,6 +542,9 @@ class Converter:
                     "aspect": options.aspect,
                     "heic": bool(options.heic),
                     "lock_screen_wallpaper": bool(options.lock_screen_wallpaper),
+                    "wallpaper_width": int(options.wallpaper_width),
+                    "wallpaper_height": int(options.wallpaper_height),
+                    "wallpaper_fps": int(options.wallpaper_fps),
                     "long_exposure": bool(options.long_exposure),
                     "cover_image": (
                         options.cover_image.name if options.cover_image else ""

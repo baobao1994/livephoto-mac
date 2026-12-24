@@ -156,6 +156,7 @@ def build_wallpaper_transcode_command(
     *,
     width: int,
     height: int,
+    fps: int | None = None,
 ) -> list[str]:
     """生成锁屏动态壁纸档的视频。
 
@@ -163,13 +164,15 @@ def build_wallpaper_transcode_command(
 
     - **HEVC(hvc1)** 编码。Apple 认 ``hvc1`` 这个 sample entry，
       ``hev1`` 不行。
-    - **60fps**，且固定输出 60 帧。锁屏壁纸的配方按 60 帧写死了
-      时间戳表（59 帧 × 10 ticks + 1 帧 × 30 ticks），帧数变了
-      就对不上。
-    - **1080×1920 竖屏**，符合锁屏壁纸的画幅。
+    - **按目标刷新率输出整 1 秒**：60fps 出 60 帧、120fps 出 120 帧，
+      时间戳表与 live-photo-info 样本数都跟着帧率走（见 apple_wallpaper）。
+    - **分辨率按机型档位**：默认 1080×1920 竖屏；选了机型时用该机型的
+      屏幕像素（奇数宽高由调用方先取偶）。
     """
     # 延迟导入，避免 apple_wallpaper ← apple ← transcode 的循环依赖。
-    from .apple_wallpaper import WALLPAPER_FRAME_COUNT, WALLPAPER_FPS
+    from .apple_wallpaper import WALLPAPER_FPS, wallpaper_recipe
+
+    recipe = wallpaper_recipe(WALLPAPER_FPS if fps is None else fps)
 
     command = [
         str(toolchain.ffmpeg),
@@ -186,7 +189,7 @@ def build_wallpaper_transcode_command(
         "-vf",
         f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1",
         "-frames:v",
-        str(WALLPAPER_FRAME_COUNT),
+        str(recipe.frame_count),
         "-c:v",
         "libx265",
         "-preset",
@@ -202,7 +205,7 @@ def build_wallpaper_transcode_command(
         "-pix_fmt",
         "yuv420p",
         "-r",
-        str(WALLPAPER_FPS),
+        str(recipe.fps),
         "-an",
         "-metadata:s:v:0",
         "rotate=0",

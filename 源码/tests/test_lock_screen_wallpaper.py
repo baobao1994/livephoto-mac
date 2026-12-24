@@ -262,3 +262,155 @@ def test_the_wallpaper_mov_keeps_the_hevc_sample_entry(
     assert "width=1080" in result.stdout
     assert "height=1920" in result.stdout
     assert "r_frame_rate=60/1" in result.stdout
+
+
+# ── 120fps 配方（ProMotion 机型）─────────────────────────────────
+
+
+@pytest.fixture
+def hevc_video_120(tmp_path: Path) -> Path:
+    """120fps、120 帧的 HEVC(hvc1) 视频；用较小画面让测试保持快速。"""
+    target = tmp_path / "clip-120.mp4"
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=180x320:rate=120:duration=1",
+        "-frames:v",
+        "120",
+        "-c:v",
+        "libx265",
+        "-tag:v",
+        "hvc1",
+        "-bf",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-r",
+        "120",
+        "-an",
+        str(target),
+    ]
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        pytest.skip("需要 FFmpeg 与 HEVC 编码器")
+    return target
+
+
+def test_the_120fps_recipe_keeps_the_same_timebase_rules():
+    from livephoto.core.apple_wallpaper import info_payload, wallpaper_recipe
+
+    recipe = wallpaper_recipe(120)
+    assert WALLPAPER_TIMESCALE == 600
+    assert recipe.frame_ticks == 5
+    assert recipe.video_stts == ((119, 5), (1, 15))
+    assert recipe.video_mdhd_duration == 610
+    assert recipe.mvhd_duration == 615
+    assert recipe.info_sample_count == 120
+    assert recipe.info_sample_delta == 500
+    assert recipe.info_samples_per_chunk == 60
+    assert recipe.info_empty_edit == 15
+    # 主照片仍在 0.5 秒处：120fps 下是第 60 帧。
+    assert recipe.cover_frame == 60
+    assert len(info_payload(fps=120)) == 144 * 120
+    with pytest.raises(ValueError):
+        wallpaper_recipe(90)
+
+
+def test_a_120fps_wallpaper_mov_rewrites_every_track_consistently(
+    tmp_path: Path, hevc_video_120: Path
+):
+    from livephoto.core.apple_wallpaper import info_payload, wallpaper_recipe
+
+    recipe = wallpaper_recipe(120)
+    output = tmp_path / "wallpaper-120.mov"
+    write_wallpaper_mov(hevc_video_120, output, ASSET_ID, 180, 320, fps=120)
+
+    data = output.read_bytes()
+    tracks = _tracks(data)
+    assert len(tracks) == 3
+    # 120 个 info 样本都写进文件了。
+    assert info_payload(fps=120) in data
+
+    def tkhd_duration(trak: bytes) -> int:
+        tkhd = _find(trak, b"tkhd")
+        assert tkhd is not None and tkhd[0] == 0
+        return int.from_bytes(tkhd[20:24], "big")
+
+    video, info, still = tracks
+    assert tkhd_duration(video) == recipe.mvhd_duration == 615
+    assert tkhd_duration(info) == 615
+    assert tkhd_duration(still) == 301
+
+    mdia = _find(video, b"mdia")
+    mdhd = _find(mdia, b"mdhd")
+    assert int.from_bytes(mdhd[12:16], "big") == WALLPAPER_TIMESCALE
+    assert int.from_bytes(mdhd[16:20], "big") == recipe.video_mdhd_duration == 610
+
+    # info 轨的样本表应有 120 个样本，每个 500 ticks。
+    info_mdia = _find(info, b"mdia")
+    info_minf = _find(info_mdia, b"minf")
+    info_stbl = _find(info_minf, b"stbl")
+    stsz = _find(info_stbl, b"stsz")
+    assert int.from_bytes(stsz[8:12], "big") == 120
+    stts = _find(info_stbl, b"stts")
+    assert int.from_bytes(stts[4:8], "big") == 1
+    assert int.from_bytes(stts[8:12], "big") == 120
+    assert int.from_bytes(stts[12:16], "big") == 500
+
+    top = parse_atoms(data)
+    moov = next(item for item in top if item.type == b"moov")
+    mvhd = _find(data[moov.payload_start : moov.end], b"mvhd")
+    assert int.from_bytes(mvhd[16:20], "big") == recipe.mvhd_duration == 615
+
+
+def test_a_120fps_wallpaper_mov_decodes_without_timestamp_complaints(
+    tmp_path: Path, hevc_video_120: Path
+):
+    output = tmp_path / "wallpaper-120.mov"
+    write_wallpaper_mov(hevc_video_120, output, ASSET_ID, 180, 320, fps=120)
+
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-xerror",
+            "-i",
+            str(output),
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr[-400:]
+    assert "non monotonically increasing" not in result.stderr
+
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name,codec_tag_string,width,height,r_frame_rate",
+            "-of",
+            "default=nw=1",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert "codec_name=hevc" in probe.stdout
+    assert "codec_tag_string=hvc1" in probe.stdout
+    assert "width=180" in probe.stdout
+    assert "height=320" in probe.stdout
+    assert "r_frame_rate=120/1" in probe.stdout

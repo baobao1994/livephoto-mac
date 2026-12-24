@@ -51,18 +51,20 @@ flowchart LR
 - capture.py：拍摄时间与 GPS 的解析、时区换算和 EXIF 写入。
 - heic.py：HEIC 静图输出（用 macOS 系统自带的 `sips`，不引入第三方依赖）。
 - apple_pvt.py：Apple 配对资产包（`.pvt`）的写出。
-- apple_wallpaper.py：锁屏动态壁纸档——两条 mebx 元数据轨、105 字节的主照片样本与 MOV 组装。
+- apple_wallpaper.py：锁屏动态壁纸档——按刷新率参数化的时间戳配方、两条 mebx 元数据轨、105 字节的主照片样本与 MOV 组装。
+- wallpaper_devices.py：锁屏壁纸的 26 档机型表（键名、显示名、分辨率、推荐刷新率、取偶说明）与查找/分组辅助。
 - toolbox.py：处理**已有**实况照片的工具——提取、修复配对关系、搬运元数据。
 - jpeg.py、iso_bmff.py：底层 JPEG 分段与 ISO-BMFF atom 工具。
 
 ### livephoto/ui
 
-- main_window.py：窗口布局、静图格式选择、多片段列表、输入校验和用户交互。
-- frame_preview.py：起点 / 封面 / 结束三帧缩略图——后台线程用 ffmpeg 抽帧，自绘圆角卡片按预览条宽度自适应显示。
+- main_window.py：四张编号卡片的主界面布局（01 导入 / 02 剪辑 / 03 附加输出 / 04 画质与格式）、多片段列表、封面推荐与跟随、壁纸机型/刷新率联动、输入校验和用户交互。
+- player.py：不依赖 QtMultimedia 的视频播放器——ffmpeg MJPEG 管道、全自绘时间轴与点击/拖动跳转、当前片段/整段视频切换、当前帧设为封面。
+- frame_preview.py：起点 / 封面 / 结束三帧缩略图——可取消的后台抽帧线程，自绘圆角卡片按预览条宽度自适应显示，缩略图可点击跳转。
 - preview.py：转换完成后的成品确认弹窗（保存 / 放弃 / 重新生成）。
 - time_spinbox.py：在 `MM:SS.cc` 与内部浮点秒之间格式化和解析。
 - worker.py：探测与 `BatchConversionWorker` 多片段后台任务，避免阻塞界面。
-- theme.py：界面样式（浅色画布 + 白色卡片 + 靛蓝主色，含系统弹窗高对比规则）。
+- theme.py：界面样式（浅色画布 + 白色卡片 + 深色渐变侧栏 + 靛蓝主色，含系统弹窗高对比规则；播放器子控件规则集中在文件末尾覆盖）。
 
 ### scripts
 
@@ -99,11 +101,19 @@ iOS 17 起可以把实况照片设为锁屏壁纸，唤醒时自动播一次动�
 
 与普通档位的差别：
 
-- 视频固定 **1080×1920 / 60fps / HEVC(hvc1)**，且**必须关掉 B 帧**——配方的时间戳表假设帧严格递增，有 B 帧时解码顺序会乱；
-- 固定 **60 帧（1 秒）**，因为配方里的 stts 是按 60 帧写死的；
-- 视频轨时间基改成 **600**，时长 620 ticks，容器时长 630 ticks；
-- 追加**两条 mebx 元数据轨**：`live-photo-info`（60 个 144 字节样本）与主照片轨（`still-image-time` + `still-image-transform`，105 字节样本）；
-- 主照片固定在**片段正中**（第 30 帧 / 0.5 秒）——iOS 判定壁纸动画时要求主照片前后都有足够动态。
+- 默认 **通用档 1080×1920 / 60fps / HEVC(hvc1)**；`wallpaper_devices.py` 提供 26 档机型（iPhone 13~18 全系 / Air / 17e / 16e / SE 3 + 通用），
+  按机型输出对应分辨率与推荐刷新率，屏幕逻辑宽为奇数时（如 1179）向上取偶到 1180 并在机型说明里注明；
+- **必须关掉 B 帧**——配方的时间戳表假设帧严格递增，有 B 帧时解码顺序会乱；
+- 固定 **1 秒视频**，帧数随刷新率变化：60fps = 60 帧、120fps = 120 帧；
+- 时间戳配方由 `wallpaper_recipe(fps)` 参数化：
+  - 60fps：stts `(59, 10) + (1, 30)`、mdhd 620 ticks、mvhd/tkhd 630/630/301、`live-photo-info` 60 样本（delta 1000）；
+  - 120fps：stts `(119, 5) + (1, 15)`、mdhd 610 ticks、mvhd/tkhd 615/615/301、`live-photo-info` 120 样本（delta 500）、samples_per_chunk 60、empty_edit 15、cover_frame 60；
+- 视频轨时间基 **600**，追加**两条 mebx 元数据轨**：`live-photo-info`（每帧 144 字节样本）与主照片轨
+  `still-image-time` + `still-image-transform`（105 字节样本）；主照片轨的 tkhd 时长固定 301；
+- 主照片固定在**片段正中**（0.5 秒处，60fps 为第 30 帧、120fps 为第 60 帧）——iOS 判定壁纸动画时要求主照片前后都有足够动态。
+
+> 120fps 配方已在 iPhone 18 Pro 模拟器（iOS 27.2）通过 PhotoKit 判定与 ffmpeg 全解码校验，
+> 真机能否接受并设为锁屏动态壁纸仍待验证（见《真机验证说明》第 4 节）。
 
 `apple_wallpaper.write_wallpaper_mov` 负责 MOV 组装。这个模块内部一律用"内容"（不含 box 头）传递 atom，只有最外层用 `atom(kind, content)` 包回去时才加上头——混用两套偏移语义是这块最容易出错的地方。
 

@@ -9,7 +9,13 @@ from pathlib import Path
 
 from .core.models import (
     ASPECT_ORDER,
+    WALLPAPER_FPS_CHOICES,
     ConversionOptions,
+)
+from .core.wallpaper_devices import (
+    DEFAULT_WALLPAPER_DEVICE_KEY,
+    WALLPAPER_DEVICES,
+    get_wallpaper_device,
 )
 from .core.macos_photos import import_live_photo, open_photos_app
 from .core.pipeline import Converter
@@ -41,8 +47,21 @@ def build_parser() -> argparse.ArgumentParser:
     convert.add_argument(
         "--lock-screen-wallpaper",
         action="store_true",
-        help="额外生成一套锁屏动态壁纸档（1080x1920 / 60fps / HEVC，"
-        "带 iOS 锁屏壁纸所需的元数据轨）",
+        help="额外生成一套锁屏动态壁纸档（HEVC，带 iOS 锁屏壁纸所需的元数据轨）。"
+        "分辨率与刷新率默认通用 1080x1920 / 60fps，可用 --wallpaper-device "
+        "和 --wallpaper-fps 按机型指定",
+    )
+    convert.add_argument(
+        "--wallpaper-device",
+        default=DEFAULT_WALLPAPER_DEVICE_KEY,
+        metavar="KEY",
+        help="锁屏壁纸机型档位（键名用 `wallpaper-devices` 子命令查看），默认 generic",
+    )
+    convert.add_argument(
+        "--wallpaper-fps",
+        type=int,
+        choices=WALLPAPER_FPS_CHOICES,
+        help="锁屏壁纸刷新率（60 或 120），默认跟随机型档位（120 需 ProMotion 机型）",
     )
     convert.add_argument(
         "--long-exposure",
@@ -101,6 +120,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="要搬运的元数据种类，逗号分隔：exif,xmp,iptc",
     )
 
+    subparsers.add_parser(
+        "wallpaper-devices",
+        help="列出锁屏动态壁纸支持的机型档位（键名、分辨率、推荐刷新率）",
+    )
+
     convert.add_argument(
         "--no-open-photos",
         action="store_true",
@@ -156,6 +180,13 @@ def _run_copy_meta(args) -> int:
     return 0
 
 
+def _run_wallpaper_devices() -> int:
+    print("键名\t机型\t分辨率（宽×高）\t推荐刷新率")
+    for device in WALLPAPER_DEVICES:
+        print(f"{device.key}\t{device.label}\t{device.width}×{device.height}\t{device.fps}fps")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "extract":
@@ -164,8 +195,20 @@ def main(argv: list[str] | None = None) -> int:
         return _run_repair(args)
     if args.command == "copy-meta":
         return _run_copy_meta(args)
+    if args.command == "wallpaper-devices":
+        return _run_wallpaper_devices()
     if args.command != "convert":
         return 2
+    try:
+        wallpaper_device = get_wallpaper_device(args.wallpaper_device)
+    except ValueError as exc:
+        message = f"转换失败：{exc}"
+        if args.json:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        else:
+            print(message, file=sys.stderr)
+        return 1
+    wallpaper_fps = args.wallpaper_fps or wallpaper_device.fps
     cover = args.cover if args.cover is not None else args.start + args.duration / 2
     raw = args.input
     sources = list(raw) if isinstance(raw, (list, tuple)) else [raw]
@@ -178,7 +221,16 @@ def main(argv: list[str] | None = None) -> int:
                     f"—— [{index}/{len(sources)}] {source.name} ——",
                     file=sys.stderr,
                 )
-            results.append(_convert_one(converter, args, source, cover))
+            results.append(
+                _convert_one(
+                    converter,
+                    args,
+                    source,
+                    cover,
+                    wallpaper_device=wallpaper_device,
+                    wallpaper_fps=wallpaper_fps,
+                )
+            )
     except Exception as exc:
         if args.json:
             print(json.dumps({"error": str(exc)}, ensure_ascii=False))
@@ -195,9 +247,17 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _convert_one(
-    converter: Converter, args, source: Path, cover: float
+    converter: Converter,
+    args,
+    source: Path,
+    cover: float,
+    *,
+    wallpaper_device=None,
+    wallpaper_fps: int | None = None,
 ) -> dict[str, object]:
     """转换一个视频，返回结果描述。"""
+    if wallpaper_device is None:
+        wallpaper_device = get_wallpaper_device(DEFAULT_WALLPAPER_DEVICE_KEY)
     options = ConversionOptions(
         input_path=source,
         output_dir=args.output,
@@ -211,6 +271,9 @@ def _convert_one(
         long_exposure=args.long_exposure,
         heic=not args.jpeg,
         lock_screen_wallpaper=args.lock_screen_wallpaper,
+        wallpaper_width=wallpaper_device.width,
+        wallpaper_height=wallpaper_device.height,
+        wallpaper_fps=wallpaper_fps or wallpaper_device.fps,
     )
     callback = None
     if not args.json:

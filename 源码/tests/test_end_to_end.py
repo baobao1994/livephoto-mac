@@ -440,3 +440,39 @@ def test_a_lock_screen_wallpaper_bundle_passes_verification(
     # 壁纸档必须是独立资产，不能和主配对复用标识。
     assert wallpaper["asset_id"] != result["asset_id"]
 
+
+
+def test_a_120fps_phone_sized_wallpaper_bundle_passes_verification(
+    tools: Toolchain, tmp_path: Path
+):
+    """自定义分辨率 + 120fps 走完整管线，校验报告应读到新配方。"""
+    encoders = subprocess.run(
+        [str(tools.ffmpeg), "-hide_banner", "-encoders"],
+        capture_output=True,
+        text=True,
+    ).stdout
+    if "libx265" not in encoders:
+        pytest.skip("本机 FFmpeg 没有 libx265，无法生成壁纸档")
+    source = encode_source(tools, tmp_path / "src.mp4", duration=1.2, size="160x120")
+    bundle = convert(
+        tools,
+        source,
+        tmp_path / "out-120",
+        duration=1.0,
+        lock_screen_wallpaper=True,
+        wallpaper_width=240,
+        wallpaper_height=320,
+        wallpaper_fps=120,
+    )
+
+    manifest = manifest_of(bundle)
+    assert manifest["options"]["wallpaper_width"] == 240
+    assert manifest["options"]["wallpaper_height"] == 320
+    assert manifest["options"]["wallpaper_fps"] == 120
+
+    result = verify_bundle(bundle.directory)
+    wallpaper = result["wallpaper"]
+    assert wallpaper["size"] == "240x320"
+    assert wallpaper["frames"] == 120
+    assert wallpaper["fps"] == 120
+    assert wallpaper["codec"] == "HEVC(hvc1)"

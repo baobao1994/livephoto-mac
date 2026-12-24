@@ -59,10 +59,11 @@ def load_manifest(directory: Path) -> dict[str, object]:
     return manifest
 
 
-# 锁屏动态壁纸档的固定参数：1080×1920 竖屏、60fps、60 帧、主照片在 0.5 秒处。
+# 锁屏动态壁纸档的默认参数：旧清单（无 wallpaper_* 字段）按通用档
+# 1080×1920 竖屏、60fps、60 帧、主照片在 0.5 秒处校验。
 WALLPAPER_WIDTH = 1080
 WALLPAPER_HEIGHT = 1920
-WALLPAPER_FRAMES = 60
+WALLPAPER_FPS = 60
 WALLPAPER_STILL_TIME = 0.5
 
 
@@ -218,8 +219,20 @@ def verify_bundle(directory: Path) -> dict[str, object]:
     }
 
     if {"wallpaper_photo", "wallpaper_video"} <= set(records):
+        try:
+            wallpaper_width = int(options.get("wallpaper_width", WALLPAPER_WIDTH))
+            wallpaper_height = int(options.get("wallpaper_height", WALLPAPER_HEIGHT))
+            wallpaper_fps = int(options.get("wallpaper_fps", WALLPAPER_FPS))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("manifest 里的壁纸分辨率/刷新率参数无效") from exc
         result["wallpaper"] = _verify_wallpaper(
-            directory, records, tools, main_asset_id=still_id
+            directory,
+            records,
+            tools,
+            main_asset_id=still_id,
+            width=wallpaper_width,
+            height=wallpaper_height,
+            fps=wallpaper_fps,
         )
     return result
 
@@ -252,8 +265,13 @@ def _verify_wallpaper(
     tools: Toolchain,
     *,
     main_asset_id: str,
+    width: int = WALLPAPER_WIDTH,
+    height: int = WALLPAPER_HEIGHT,
+    fps: int = WALLPAPER_FPS,
 ) -> dict[str, object]:
-    """锁屏动态壁纸档：独立配对 + 1080×1920 / HEVC(hvc1) / 60 帧 / 主照片居中。"""
+    """锁屏动态壁纸档：独立配对 + 机型分辨率 / HEVC(hvc1) / fps 帧 / 主照片居中。"""
+    if fps not in (60, 120):
+        raise ValueError(f"manifest 里的壁纸刷新率无效：{fps}（只支持 60 或 120）")
     still_path = bundle_path(directory, records["wallpaper_photo"]["name"])
     video_path = bundle_path(directory, records["wallpaper_video"]["name"])
     if still_path.stem != video_path.stem:
@@ -273,9 +291,9 @@ def _verify_wallpaper(
             f"锁屏壁纸档的主照片不在片段正中：{mov_info.still_time:.3f} 秒"
         )
     still_size = read_still_size(still_path)
-    if still_size != (WALLPAPER_WIDTH, WALLPAPER_HEIGHT):
+    if still_size != (width, height):
         raise ValueError(
-            f"锁屏壁纸档静图尺寸不是 1080×1920：{still_size[0]}x{still_size[1]}"
+            f"锁屏壁纸档静图尺寸不是 {width}×{height}：{still_size[0]}x{still_size[1]}"
         )
     banner = run_capture(
         [tools.ffmpeg, "-hide_banner", "-i", video_path], timeout=30
@@ -293,22 +311,27 @@ def _verify_wallpaper(
         detail = lines[-1][:200] if lines else f"FFmpeg 退出代码 {decode.returncode}"
         raise ValueError(f"锁屏壁纸档视频无法完整解码：{video_path.name}（{detail}）")
     video_info = probe_video(video_path, tools)
-    if (video_info.width, video_info.height) != (WALLPAPER_WIDTH, WALLPAPER_HEIGHT):
+    if (video_info.width, video_info.height) != (width, height):
         raise ValueError(
-            "锁屏壁纸档视频尺寸不是 1080×1920："
+            f"锁屏壁纸档视频尺寸不是 {width}×{height}："
             f"{video_info.width}x{video_info.height}"
         )
-    if not 1.0 <= video_info.duration <= 1.1:
-        # 配方规定 60 帧、容器时长 1.05 秒。注意不能用平均帧率判断：
-        # 最后一帧故意拉长到 30 ticks，avg_frame_rate 会算成 58.06。
-        raise ValueError(f"锁屏壁纸档视频时长不是 1.0~1.1 秒：{video_info.duration:.3f}")
+    # 配方规定容器时长 = (fps + 3) / fps 秒（60fps→1.05，120fps→1.025）。
+    # 注意不能用平均帧率判断：最后一帧故意拉长，avg_frame_rate 会偏小。
+    expected_duration = (fps + 3) / fps
+    if abs(video_info.duration - expected_duration) > 0.05:
+        raise ValueError(
+            f"锁屏壁纸档视频时长不是 {expected_duration:.3f} 秒："
+            f"{video_info.duration:.3f}"
+        )
     frames = _video_frame_count(tools, video_path)
-    if frames is not None and frames != WALLPAPER_FRAMES:
-        raise ValueError(f"锁屏壁纸档视频帧数不是 60 帧：{frames}")
+    if frames is not None and frames != fps:
+        raise ValueError(f"锁屏壁纸档视频帧数不是 {fps} 帧：{frames}")
     return {
         "asset_id": still_id,
         "still_time": mov_info.still_time,
-        "size": f"{WALLPAPER_WIDTH}x{WALLPAPER_HEIGHT}",
+        "size": f"{width}x{height}",
+        "fps": fps,
         "frames": frames if frames is not None else "unknown",
         "codec": "HEVC(hvc1)",
     }

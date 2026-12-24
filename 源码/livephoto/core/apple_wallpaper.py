@@ -31,6 +31,7 @@ iOS 17 起支持把实况照片设为锁屏壁纸，唤醒时自动播一次动�
 from __future__ import annotations
 
 import struct
+from dataclasses import dataclass
 from pathlib import Path
 
 from .apple import (
@@ -40,6 +41,7 @@ from .apple import (
     _pascal,
 )
 from .iso_bmff import atom, parse_atoms
+from .models import WALLPAPER_FPS_CHOICES
 
 
 # --- 配方常量 ---
@@ -47,29 +49,86 @@ from .iso_bmff import atom, parse_atoms
 # 时间基。Apple 的实况照片用 600（1/600 秒）。
 WALLPAPER_TIMESCALE = 600
 
-# 锁屏壁纸固定 60fps、固定 60 帧（1 秒）。
-# 配方里的时间戳表是按 60 帧写死的，帧数变了就对不上。
+# 支持的壁纸刷新率：60Hz 通用；120Hz 给 ProMotion 机型（iPhone 13 Pro 及之后
+# 的 Pro / Pro Max、iPhone 17 / Air / 18 全系）。30 等更低的帧率会让部分系统
+# 版本判定时间轴异常，不开放。
+SUPPORTED_WALLPAPER_FPS = WALLPAPER_FPS_CHOICES
+
+# 默认配方按 60fps、60 帧（1 秒）写。
+# 下面这些同名常量保留为「60fps 默认档」的值，参数化配方见 wallpaper_recipe()。
 WALLPAPER_FPS = 60
-WALLPAPER_FRAME_COUNT = 60
 
-# 视频轨时长：59 帧 × 10 ticks + 1 帧 × 30 ticks = 620 ticks ≈ 1.033 秒。
-WALLPAPER_VIDEO_MDHD_DURATION = 620
-# 容器时长比视频略长（1.05 秒），这样末帧能完整显示。
-WALLPAPER_MVHD_DURATION = 630
-
-# 帧时间戳：前 59 帧各 10 ticks（1/60 秒），最后 1 帧 30 ticks。
-WALLPAPER_VIDEO_STTS = ((59, 10), (1, 30))
-
-# live-photo-info 轨：时间基 60000，60 个样本各 1000 ticks（1/60 秒）。
+# live-photo-info 轨的时间基（1/60000 秒）。
 INFO_TIMESCALE = 60_000
-INFO_SAMPLE_DELTA = 1_000
-INFO_SAMPLE_COUNT = 60
-INFO_SAMPLES_PER_CHUNK = 30
-# 空编辑 30 ticks ≈ 0.05 秒，让轨道在时间轴上略微前移。
-INFO_EMPTY_EDIT = 30
 
 # 主照片轨：空编辑 300 ticks = 0.5 秒，即主照片落在片段正中。
 STILL_EMPTY_EDIT = 300
+
+
+@dataclass(frozen=True)
+class WallpaperRecipe:
+    """一套壁纸配方在某个帧率下的全部时间轴参数。
+
+    推导规则（单位都是各自的时间基）：
+
+    - 视频轨时间基固定 600；每帧 600/fps ticks（60→10，120→5），共 fps 帧；
+      末帧拉长到 3 个帧单位，避免最后一帧被系统当成不完整帧丢掉。
+      视频轨时长 = (fps + 2) 个帧单位（60→620，120→610）。
+    - 容器时长比视频轨多 1 个帧单位（60→630，120→615），保证末帧完整显示。
+    - live-photo-info 轨时间基 60000、每秒 fps 个样本，每个样本 60000/fps ticks，
+      分两个 chunk 各 fps/2 个；空编辑 3 个帧单位（0.05 秒）。
+    - 主照片固定在 0.5 秒（片段正中），落在第 fps/2 帧。
+    """
+
+    fps: int
+    frame_count: int
+    frame_ticks: int
+    video_stts: tuple[tuple[int, int], ...]
+    video_mdhd_duration: int
+    mvhd_duration: int
+    info_timescale: int
+    info_sample_count: int
+    info_sample_delta: int
+    info_samples_per_chunk: int
+    info_empty_edit: int
+    still_empty_edit: int
+    cover_frame: int
+
+
+def wallpaper_recipe(fps: int = WALLPAPER_FPS) -> WallpaperRecipe:
+    """按帧率生成壁纸配方；不支持的帧率抛 ValueError。"""
+    if fps not in SUPPORTED_WALLPAPER_FPS:
+        raise ValueError(f"锁屏壁纸刷新率只支持 {SUPPORTED_WALLPAPER_FPS} fps，收到 {fps}")
+    unit = WALLPAPER_TIMESCALE // fps
+    info_delta = INFO_TIMESCALE // fps
+    return WallpaperRecipe(
+        fps=fps,
+        frame_count=fps,
+        frame_ticks=unit,
+        video_stts=((fps - 1, unit), (1, 3 * unit)),
+        video_mdhd_duration=(fps + 2) * unit,
+        mvhd_duration=(fps + 3) * unit,
+        info_timescale=INFO_TIMESCALE,
+        info_sample_count=fps,
+        info_sample_delta=info_delta,
+        info_samples_per_chunk=fps // 2,
+        info_empty_edit=3 * unit,
+        still_empty_edit=STILL_EMPTY_EDIT,
+        cover_frame=fps // 2,
+    )
+
+
+_DEFAULT_RECIPE = wallpaper_recipe(WALLPAPER_FPS)
+
+# 默认（60fps）配方的展开值，供既有代码与测试引用。
+WALLPAPER_FRAME_COUNT = _DEFAULT_RECIPE.frame_count
+WALLPAPER_VIDEO_MDHD_DURATION = _DEFAULT_RECIPE.video_mdhd_duration
+WALLPAPER_MVHD_DURATION = _DEFAULT_RECIPE.mvhd_duration
+WALLPAPER_VIDEO_STTS = _DEFAULT_RECIPE.video_stts
+INFO_SAMPLE_DELTA = _DEFAULT_RECIPE.info_sample_delta
+INFO_SAMPLE_COUNT = _DEFAULT_RECIPE.info_sample_count
+INFO_SAMPLES_PER_CHUNK = _DEFAULT_RECIPE.info_samples_per_chunk
+INFO_EMPTY_EDIT = _DEFAULT_RECIPE.info_empty_edit
 
 # 144 字节的 live-photo-info 样本。取自 iOS 接受过的真实文件，
 # 是中性样本（不含设备特有信息），可以原样复用。
@@ -281,20 +340,24 @@ def _metadata_track(
     return atom(b"trak", tkhd + atom(b"edts", elst) + mdia)
 
 
-def info_track(track_id: int, chunk_offsets: list[int]) -> bytes:
-    """live-photo-info 轨：60 个相同的 144 字节样本。"""
+def info_track(
+    track_id: int, chunk_offsets: list[int], *, fps: int = WALLPAPER_FPS
+) -> bytes:
+    """live-photo-info 轨：每秒 fps 个相同的 144 字节样本（默认 60 个）。"""
+    recipe = wallpaper_recipe(fps)
+    per_chunk = recipe.info_samples_per_chunk
     return _metadata_track(
         track_id=track_id,
-        media_timescale=INFO_TIMESCALE,
-        media_duration=INFO_SAMPLE_COUNT * INFO_SAMPLE_DELTA,
-        empty_edit=INFO_EMPTY_EDIT,
+        media_timescale=recipe.info_timescale,
+        media_duration=recipe.info_sample_count * recipe.info_sample_delta,
+        empty_edit=recipe.info_empty_edit,
         media_edit_duration=WALLPAPER_TIMESCALE,
         entries=[(1, LIVE_PHOTO_INFO_KEY, TYPE_RAW)],
         sample_size=len(LIVE_PHOTO_INFO_SAMPLE),
-        sample_count=INFO_SAMPLE_COUNT,
-        sample_delta=INFO_SAMPLE_DELTA,
+        sample_count=recipe.info_sample_count,
+        sample_delta=recipe.info_sample_delta,
         chunk_offsets=chunk_offsets,
-        samples_per_chunk=[(1, INFO_SAMPLES_PER_CHUNK), (2, INFO_SAMPLES_PER_CHUNK)],
+        samples_per_chunk=[(1, per_chunk), (2, per_chunk)],
     )
 
 
@@ -319,9 +382,9 @@ def still_track(track_id: int, chunk_offset: int, width: int, height: int) -> by
     )
 
 
-def info_payload() -> bytes:
+def info_payload(*, fps: int = WALLPAPER_FPS) -> bytes:
     """live-photo-info 轨的全部样本数据（追加到 mdat 尾部）。"""
-    return LIVE_PHOTO_INFO_SAMPLE * INFO_SAMPLE_COUNT
+    return LIVE_PHOTO_INFO_SAMPLE * wallpaper_recipe(fps).info_sample_count
 
 
 def movie_metadata(asset_id: str, **kwargs: str) -> bytes:
@@ -329,10 +392,11 @@ def movie_metadata(asset_id: str, **kwargs: str) -> bytes:
     return _movie_metadata(asset_id, **kwargs)
 
 
-def video_stts() -> bytes:
+def video_stts(*, fps: int = WALLPAPER_FPS) -> bytes:
     """锁屏壁纸档的视频轨时间戳表。"""
-    payload = struct.pack(">I", len(WALLPAPER_VIDEO_STTS))
-    for count, delta in WALLPAPER_VIDEO_STTS:
+    recipe = wallpaper_recipe(fps)
+    payload = struct.pack(">I", len(recipe.video_stts))
+    for count, delta in recipe.video_stts:
         payload += struct.pack(">II", count, delta)
     return atom(b"stts", _fullbox() + payload)
 
@@ -381,8 +445,8 @@ def _tkhd_layout(trak_content: bytes) -> tuple[int, int, int]:
     raise ValueError("轨道缺少 tkhd")
 
 
-def _patch_video_track(trak_content: bytes) -> bytes:
-    """改写视频轨：时间基 600、时长 620、stts 换成壁纸配方。
+def _patch_video_track(trak_content: bytes, recipe: WallpaperRecipe) -> bytes:
+    """改写视频轨：时间基 600、时长与 stts 换成指定帧率的壁纸配方。
 
     ``trak_content`` 是 trak 的内容（不含 box 头），返回的也是内容。
     """
@@ -413,18 +477,18 @@ def _patch_video_track(trak_content: bytes) -> bytes:
         patched = bytearray(trak)
         struct.pack_into(">I", patched, mdhd_offset + 20, WALLPAPER_TIMESCALE)
         struct.pack_into(
-            ">I", patched, mdhd_offset + 24, WALLPAPER_VIDEO_MDHD_DURATION
+            ">I", patched, mdhd_offset + 24, recipe.video_mdhd_duration
         )
         trak = bytes(patched)
 
-        # tkhd：时长与 mvhd 对齐（movie 时间基 600 下的 630 ticks）。
+        # tkhd：时长与 mvhd 对齐（movie 时间基 600 下按配方时长）。
         # 注意不能碰 track_ID——它是槽位固定的字段，写歪会把轨道号改成 630。
         tkhd_version, _, tkhd_duration_at = _tkhd_layout(trak)
         patched = bytearray(trak)
         if tkhd_version == 1:
-            struct.pack_into(">Q", patched, tkhd_duration_at, WALLPAPER_MVHD_DURATION)
+            struct.pack_into(">Q", patched, tkhd_duration_at, recipe.mvhd_duration)
         else:
-            struct.pack_into(">I", patched, tkhd_duration_at, WALLPAPER_MVHD_DURATION)
+            struct.pack_into(">I", patched, tkhd_duration_at, recipe.mvhd_duration)
         trak = bytes(patched)
 
         # edts：删掉。原编辑列表是按旧时间基算的，时间基改了之后
@@ -450,7 +514,9 @@ def _patch_video_track(trak_content: bytes) -> bytes:
         if stbl_content is None:
             raise ValueError("视频轨缺少 stbl")
         # stbl_content 是 stbl 的内容；替换掉里面的 stts，再包回 minf。
-        new_stbl_content = _replace_in_tree(stbl_content, b"stts", video_stts())
+        new_stbl_content = _replace_in_tree(
+            stbl_content, b"stts", video_stts(fps=recipe.fps)
+        )
         minf_content = _replace_in_tree(
             minf_content, b"stbl", atom(b"stbl", new_stbl_content)
         )
@@ -459,8 +525,10 @@ def _patch_video_track(trak_content: bytes) -> bytes:
     return bytes(out)
 
 
-def _patch_movie_header(moov_content: bytes, next_track_id: int) -> bytes:
-    """改写 mvhd：时间基 600、时长 1.05 秒、next_track_id。"""
+def _patch_movie_header(
+    moov_content: bytes, next_track_id: int, recipe: WallpaperRecipe
+) -> bytes:
+    """改写 mvhd：时间基 600、时长按配方、next_track_id。"""
     payload = bytearray(moov_content)
     for child in _children(moov_content):
         if child.type != b"mvhd":
@@ -471,7 +539,7 @@ def _patch_movie_header(moov_content: bytes, next_track_id: int) -> bytes:
         # mvhd: version/flags(4) + creation(4) + modification(4)
         #      + timescale(4) + duration(4) + ... + next_track_ID(4)
         struct.pack_into(">I", payload, base + 20, WALLPAPER_TIMESCALE)
-        struct.pack_into(">I", payload, base + 24, WALLPAPER_MVHD_DURATION)
+        struct.pack_into(">I", payload, base + 24, recipe.mvhd_duration)
         struct.pack_into(">I", payload, child.end - 4, next_track_id)
     return bytes(payload)
 
@@ -483,6 +551,7 @@ def write_wallpaper_mov(
     width: int,
     height: int,
     *,
+    fps: int = WALLPAPER_FPS,
     make: str = "",
     model: str = "",
     software: str = "",
@@ -493,11 +562,12 @@ def write_wallpaper_mov(
     与普通实况照片相比多了这些：
 
     - 两条 mebx 元数据轨（``live-photo-info`` 与主照片轨）；
-    - 视频轨的时间基与时长按壁纸配方固定；
+    - 视频轨的时间基与时长按 ``fps`` 对应的壁纸配方改写；
     - mdat 尾部追加了两段样本数据。
 
-    输入应当是已经用 HEVC(hvc1) 编码、60fps 的视频。
+    输入应当是已经用 HEVC(hvc1) 编码、``fps`` 帧每秒且共 ``fps`` 帧的视频。
     """
+    recipe = wallpaper_recipe(fps)
     identifier = _canonical_asset_id(asset_id)
     data = source.read_bytes()
     top = parse_atoms(data)
@@ -522,7 +592,7 @@ def write_wallpaper_mov(
 
     # --- 组装 mdat：原视频数据 + live-photo-info 样本 + 主照片样本 ---
     old_media = data[mdat.payload_start : mdat.end]
-    info_data = info_payload()
+    info_data = info_payload(fps=fps)
     still_data = still_image_sample(width, height)
     new_mdat = atom(b"mdat", old_media + info_data + still_data)
 
@@ -535,8 +605,8 @@ def write_wallpaper_mov(
     still_offset = info_offset + len(info_data)
 
     # --- 组装 moov ---
-    moov_content = _patch_video_track(moov_content)
-    moov_content = _patch_movie_header(moov_content, still_track_id + 1)
+    moov_content = _patch_video_track(moov_content, recipe)
+    moov_content = _patch_movie_header(moov_content, still_track_id + 1, recipe)
 
     # 追加样本后，mdat 里所有数据都往后挪了 delta，原有 chunk 偏移要跟着修正。
     from .iso_bmff import patch_chunk_offsets
@@ -550,9 +620,13 @@ def write_wallpaper_mov(
         if child.type not in {b"udta", b"meta"}
     )
 
-    chunk_stride = INFO_SAMPLES_PER_CHUNK * len(LIVE_PHOTO_INFO_SAMPLE)
+    chunk_stride = recipe.info_samples_per_chunk * len(LIVE_PHOTO_INFO_SAMPLE)
     additions = (
-        info_track(info_track_id, [info_offset, info_offset + chunk_stride])
+        info_track(
+            info_track_id,
+            [info_offset, info_offset + chunk_stride],
+            fps=recipe.fps,
+        )
         + still_track(still_track_id, still_offset, width, height)
         + movie_metadata(
             identifier,

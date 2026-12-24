@@ -565,6 +565,7 @@ schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 
 相关文件：
 
 - [main_window.py](../livephoto/ui/main_window.py)
+- [player.py](../livephoto/ui/player.py)
 - [frame_preview.py](../livephoto/ui/frame_preview.py)
 - [preview.py](../livephoto/ui/preview.py)
 - [worker.py](../livephoto/ui/worker.py)
@@ -577,10 +578,10 @@ schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 
 MainWindow 使用卡片式流程：
 
 1. 顶部品牌区（BrandIcon 自绘标 + 标题 + 隐私提示）；
-2. 左侧滚动区：01 导入视频 → 02 剪辑片段（数值槽 + 画面预览 + 滑杆 + 附加输出卡片）→ 03 静图格式；
-3. 右侧深色汇总栏（SidePanel 自绘渐变底）：摘要、保存位置、进度与日志、主按钮。
+2. 左侧滚动区四张编号 StepCard：01 导入视频（选中后拖放区收为 68px 紧凑文件栏）→ 02 剪出想要的那一刻（`VideoPlayer` 视频播放器 + `FramePreviewStrip` 三帧缩略图 + 片段开始/时长/封面三个数值槽 + 推荐封面提示与「恢复推荐封面」+ 自定义封面 + 片段列表）→ 03 附加输出（壁纸/长曝光 OptionTile，壁纸展开机型与刷新率下拉）→ 04 画质与格式（画质/比例/静音数值槽 + HEIC/JPEG + 预览勾选 + Mac 照片选项）；
+3. 右侧深色汇总栏（SidePanel 自绘渐变底）：顶部标题与提示固定，中段（4 行汇总、保存位置、进度、日志）放在透明 `QScrollArea#sideScroll` 里可滚动，底部取消/打开文件夹/生成按钮固定，1040×700 时汇总行不会叠字。
 
-QScrollArea 让小屏幕可以滚动；预览条的缩略图宽度随滚动区宽度自适应，窄窗口不会被撑出横向裁切。
+预览条的缩略图宽度随滚动区宽度自适应，窄窗口不会被撑出横向裁切。
 
 ### 13.2 DropArea
 
@@ -596,7 +597,9 @@ dragEnterEvent 判断拖入内容是否包含本地文件；dropEvent 取得路�
 
 ### 13.4 片段列表与设备选择
 
-MainWindow 使用 `list[ClipSegment]` 保存各片段。添加片段时默认从当前片段末尾开始；切换列表项前先保存当前控件值；删除后重新编号。静图格式是两张可整块点击的卡片（HEIC 默认选中、JPEG 可选）；「附加输出」里的锁屏壁纸与长曝光同样做成整卡可点的 OptionTile。
+MainWindow 使用 `list[ClipSegment]` 保存各片段。添加片段时默认从当前片段末尾开始；切换列表项前先保存当前控件值，并让播放器跳到新片段起点；删除后重新编号。静图格式是两张可整块点击的卡片（HEIC 默认选中、JPEG 可选）；「附加输出」里的锁屏壁纸与长曝光同样做成整卡可点的 OptionTile。
+
+封面规则：推荐封面固定为 `start + duration / 2`。改开始时刻时，旧封面若≈旧推荐会跟随新推荐，否则按位移平移并 clamp；改时长时，旧封面若≈旧推荐则移到新正中，否则 clamp。播放器「设为封面」取当前帧，取消自定义图片勾选；「恢复推荐封面」回到正中并更新提示。
 
 ### 13.5 视频探测线程
 
@@ -642,9 +645,19 @@ APP_STYLE 是 Qt Style Sheet，类似 CSS：
 
 视觉样式与业务逻辑分开，修改颜色不必改转换代码。
 
-### 13.10 frame_preview.py
+### 13.10 player.py
 
-`FramePreviewStrip` 显示「起点 / 封面 / 结束」三帧。时间、画幅或封面变化时，MainWindow 先用 `_refresh_preview_spec` 同步文案与缩略图尺寸，再用 170 ms 单发 QTimer 防抖调用 `_request_preview`；`FramePreviewWorker` 在 QThread 里用 ffmpeg 抽三帧（按目标画幅居中裁切，结束帧提前 0.1 秒取样避免贴边 seek 抽空），以 PNG 字节回传主线程，过期的请求按序号丢弃。`ThumbImage` 自己画圆角裁切、占位底和选中描边，缩略图宽度在 `resizeEvent` 里按预览条可用宽度自适应。
+`VideoPlayer` 不依赖 QtMultimedia：用 ffmpeg 管道解码成 MJPEG 帧序列，在 `VideoStage` 里绘制；`TimelineSlider` 为全自绘（深色轨道、片段亮带、进度、金色封面竖线、白色 handle），并自定义鼠标按下/拖动/松开把 x 坐标映射为时间，避免 QSS 下默认 QSlider 点击命中失效。`scopeButton`（当前片段 / 整段视频）互斥切换，`coverButton` 把当前播放位置「设为封面」。
+
+播放器信号：`positionChanged / playStateChanged / scopeChanged / coverRequested`。暂停或拖动时用 `FramePreviewWorker` 抽单帧；片段播完会自动循环回片段起点；`shutdown()` 用 `stop_worker_thread` 收尾抽帧线程与僵尸进程。`set_busy` 时播放器会被暂停并禁用。
+
+### 13.11 frame_preview.py
+
+`FramePreviewStrip` 显示「起点 / 封面 / 结束」三帧。时间、画幅或封面变化时，MainWindow 先用 `_refresh_preview_spec` 同步文案、缩略图尺寸、播放器区间/封面标记与推荐封面状态，再用 170 ms 单发 QTimer 防抖调用 `_request_preview`；`FramePreviewWorker` 在 QThread 里用 ffmpeg 抽三帧（按目标画幅居中裁切，结束帧提前 0.1 秒取样避免贴边 seek 抽空），以 PNG 字节回传主线程，过期的请求按序号丢弃。线程可取消：`cancel()` 置位并终止 ffmpeg 子进程，`stop_worker_thread` 负责 quit/wait，超时则把线程移入 `_ORPHAN_THREADS` 保活，防止关窗时销毁运行中的 QThread 导致 segfault。`ThumbImage` 自己画圆角裁切、占位底和选中描边，缩略图宽度在 `resizeEvent` 里按预览条可用宽度自适应；缩略图可点击，经 `thumb_clicked` 让播放器跳到对应时刻。
+
+### 13.12 壁纸机型与刷新率
+
+`core/wallpaper_devices.py` 定义 `WallpaperDevice`（key、label、width、height、recommended_fps、adjusted_note）与 26 档机型表，`wallpaper_recipe(fps)` 在 `core/apple_wallpaper.py` 里按 60/120fps 返回 stts、mdhd/mvhd 时长、info 样本数等参数。界面上 03 附加输出里的机型下拉按系列分组（`QComboBox` itemData 存 key），切换机型会联动刷新率下拉并更新提示文案；刷新率超过机型推荐时显示 warning「不会更顺滑，部分系统版本可能不接受」。右侧汇总第 4 行「附加输出」显示「锁屏壁纸（iPhone 16 Pro · 120fps）」这类摘要。
 
 ---
 
@@ -674,7 +687,12 @@ python -m livephoto convert ".\input.mp4" --output ".\output" --start 2.5 --dura
 | --mute | 否 | 移除声音 |
 | --quality | 否 | fast、balanced、high |
 | --heic | 否 | 静图用 HEIC 而不是 JPEG（iPhone 相机原生格式，体积更小） |
+| --lock-screen-wallpaper | 否 | 额外生成锁屏动态壁纸档（默认通用 1080×1920 / 60fps） |
+| --wallpaper-device | 否 | 壁纸机型键名（默认 generic；`wallpaper-devices` 子命令可列出 26 档） |
+| --wallpaper-fps | 否 | 壁纸刷新率 60 或 120，不填跟随机型推荐 |
 | --json | 否 | 输出机器可读 JSON |
+
+另有 `wallpaper-devices` 子命令列出键名、机型、分辨率与推荐刷新率；`livephoto/__main__.py` 的 `CLI_COMMANDS` 必须包含它，否则 `python -m livephoto wallpaper-devices` 会被当成无参数而打开 GUI。
 
 CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
 
@@ -732,8 +750,11 @@ CLI 和 GUI 都创建 ConversionOptions 并调用同一个 Converter。
 | test_transcode.py | 媒体探测、命令、进度、取消 |
 | test_apple.py | MakerNote、MOV 轨道、offset |
 | test_pipeline.py | 阶段、manifest、失败清理 |
-| test_ui.py | 控件、线程、同步、busy 状态 |
+| test_ui.py | 控件、线程、同步、busy 状态；播放器播放/暂停/跳转、时间轴点击、封面跟随与恢复推荐、壁纸机型/刷新率联动、最小窗口侧栏滚动 |
 | test_cli.py | CLI 参数和 JSON |
+| test_wallpaper_devices.py | 26 档机型表、60/120fps 配方参数、`--wallpaper-device`/`--wallpaper-fps` 与 `wallpaper-devices` 子命令路由 |
+| test_lock_screen_wallpaper.py | 锁屏壁纸 MOV 结构（含 120fps 真实 HEVC 输出与 ffprobe/ffmpeg 校验） |
+| test_end_to_end.py | 端到端管线（含 120fps 全管线与 `verify_bundle` 校验） |
 | test_scripts.py | 辅助脚本直接运行 |
 | test_documentation.py | Markdown 链接 |
 | test_project_metadata.py | 作者、许可、打包、3.10 兼容 |

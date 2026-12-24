@@ -6,7 +6,7 @@ import sys
 
 
 # 命令行子命令。走这些子命令时不开图形界面。
-CLI_COMMANDS = ("convert", "extract", "repair", "copy-meta")
+CLI_COMMANDS = ("convert", "extract", "repair", "copy-meta", "wallpaper-devices")
 
 
 def main() -> int:
