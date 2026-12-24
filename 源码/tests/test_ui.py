@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -12,11 +15,12 @@ from livephoto.qt_compat import prepare_qt_runtime
 
 prepare_qt_runtime()
 
-from PySide6.QtCore import QEventLoop, QTimer, Qt
+from PySide6.QtCore import QEventLoop, QPoint, QTimer, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
+from PySide6.QtWidgets import QApplication, QFileDialog, QScrollArea, QWidget
 
 from livephoto.core.models import OutputBundle, OutputFile, VideoInfo
+from livephoto.core.tools import Toolchain
 from livephoto.ui.main_window import MainWindow
 from livephoto.ui.theme import APP_STYLE
 from livephoto.ui.worker import ConversionWorker
@@ -476,4 +480,141 @@ def test_completed_conversion_imports_iphone_pair_into_photos(
 
     assert imported == [(photo, video), (photo, video)]
     assert opened == []
+    window.close()
+
+
+# ── 时间点帧预览与附加输出卡片（2026-12-24 GUI 改版）────────────────
+
+
+def test_preview_strip_tracks_times_aspect_and_slider_values(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    window._preview_timer.stop()
+    strip = window.preview_strip
+
+    assert strip.captions["start"].text() == "起点 00:00.00"
+    assert strip.captions["cover"].text() == "封面 00:01.50"
+    assert strip.captions["end"].text() == "结束 00:03.00"
+    thumb = strip.thumbs["start"]
+    assert thumb.width() > thumb.height()
+    assert thumb._pixmap.isNull() is True
+
+    window.start_spin.setValue(2.0)
+    assert strip.captions["start"].text() == "起点 00:02.00"
+    assert strip.captions["cover"].text() == "封面 00:03.50"
+    assert strip.captions["end"].text() == "结束 00:05.00"
+    assert window.start_value_label.text() == "00:02.00"
+    assert window.cover_value_label.text() == "00:03.50"
+
+    window.duration_spin.setValue(2.0)
+    assert strip.captions["end"].text() == "结束 00:04.00"
+
+    window.aspect_combo.setCurrentIndex(1)  # 竖屏 9:16
+    assert strip.captions["cover"].property("accent") is True
+    assert thumb.height() > thumb.width()
+    window.close()
+
+
+def test_preview_marks_custom_cover_image(app, tmp_path: Path):
+    from PySide6.QtGui import QColor, QPixmap
+
+    image = tmp_path / "cover.png"
+    pixmap = QPixmap(24, 24)
+    pixmap.fill(QColor("#5B6CFF"))
+    assert pixmap.save(str(image))
+
+    window = MainWindow()
+    window._cover_image = image
+    window.use_cover_image_check.setChecked(True)
+    window._sync_cover_image_state(True)
+    window._preview_timer.stop()
+
+    strip = window.preview_strip
+    assert strip.captions["cover"].text() == "封面 自定义图片"
+    assert strip.thumbs["cover"]._pixmap.isNull() is False
+    window.close()
+
+
+def test_lock_screen_wallpaper_option_is_visible_card_and_fits_narrow_window(
+    app, tmp_path: Path
+):
+    window = MainWindow()
+    window.resize(1040, 700)
+    window.show()
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    window._preview_timer.stop()
+    app.processEvents()
+
+    tile = window.wallpaper_tile
+    assert tile.objectName() == "optionTile"
+    assert tile.isHidden() is False
+    assert tile.check is window.wallpaper_check
+    assert window.wallpaper_check.text() == "iPhone 锁屏动态壁纸"
+    assert window.long_exposure_check.text() == "长曝光照片"
+
+    # 窄窗口下左列不能被内容撑出横向裁切（原问题：壁纸选项被挤到窗口外）。
+    scroll = window.findChild(QScrollArea)
+    container = window.findChild(QWidget, "scrollContent")
+    assert container.width() <= scroll.viewport().width() + 1
+    for widget in (window.trim_card, tile, window.long_exposure_tile):
+        right = widget.mapTo(scroll.viewport(), QPoint(widget.width(), 0)).x()
+        assert right <= scroll.viewport().width() + 1
+
+    scroll.ensureWidgetVisible(tile)
+    app.processEvents()
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+    assert window.wallpaper_check.isChecked() is True
+    assert tile.property("selected") is True
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+    assert window.wallpaper_check.isChecked() is False
+    window.close()
+
+
+def test_preview_extracts_frames_from_a_real_video(app, tmp_path: Path):
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        pytest.skip("需要 ffmpeg 才能抽帧")
+    try:
+        tools = Toolchain.discover()
+    except Exception as exc:  # pragma: no cover - 环境缺工具链时跳过
+        pytest.skip(f"缺少工具链：{exc}")
+    video = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=2",
+            "-pix_fmt", "yuv420p", str(video),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    window = MainWindow()
+    window.input_edit.setText(str(video))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window._toolchain = tools
+    window.apply_video_info(VideoInfo(2.0, 160, 90, 30.0, False))
+    window._preview_timer.stop()
+    window._request_preview()
+    deadline = time.monotonic() + 20
+    while window._preview_thread is not None and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.02)
+    app.processEvents()
+
+    strip = window.preview_strip
+    frames = {key: thumb._pixmap for key, thumb in strip.thumbs.items()}
+    assert all(not pixmap.isNull() for pixmap in frames.values())
+    # testsrc2 是动态彩条：起点、封面、结束三帧内容应各不相同。
+    assert frames["start"].toImage() != frames["cover"].toImage()
+    assert frames["cover"].toImage() != frames["end"].toImage()
     window.close()

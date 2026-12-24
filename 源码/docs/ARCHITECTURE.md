@@ -58,9 +58,11 @@ flowchart LR
 ### livephoto/ui
 
 - main_window.py：窗口布局、静图格式选择、多片段列表、输入校验和用户交互。
+- frame_preview.py：起点 / 封面 / 结束三帧缩略图——后台线程用 ffmpeg 抽帧，自绘圆角卡片按预览条宽度自适应显示。
+- preview.py：转换完成后的成品确认弹窗（保存 / 放弃 / 重新生成）。
 - time_spinbox.py：在 `MM:SS.cc` 与内部浮点秒之间格式化和解析。
 - worker.py：探测与 `BatchConversionWorker` 多片段后台任务，避免阻塞界面。
-- theme.py：界面样式。
+- theme.py：界面样式（浅色画布 + 白色卡片 + 靛蓝主色，含系统弹窗高对比规则）。
 
 ### scripts
 

@@ -565,6 +565,8 @@ schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 
 相关文件：
 
 - [main_window.py](../livephoto/ui/main_window.py)
+- [frame_preview.py](../livephoto/ui/frame_preview.py)
+- [preview.py](../livephoto/ui/preview.py)
 - [worker.py](../livephoto/ui/worker.py)
 - [time_spinbox.py](../livephoto/ui/time_spinbox.py)
 - [theme.py](../livephoto/ui/theme.py)
@@ -574,13 +576,11 @@ schema_version 当前为 3，新增 segment_label 和有序 targets；配对 ID 
 
 MainWindow 使用卡片式流程：
 
-1. 选择视频；
-2. 用共享编辑区添加、切换片段并设置封面；
-3. 选择一个或多个兼容设备；
-4. 选择保存位置；
-5. 显示进度、日志和按钮。
+1. 顶部品牌区（BrandIcon 自绘标 + 标题 + 隐私提示）；
+2. 左侧滚动区：01 导入视频 → 02 剪辑片段（数值槽 + 画面预览 + 滑杆 + 附加输出卡片）→ 03 静图格式；
+3. 右侧深色汇总栏（SidePanel 自绘渐变底）：摘要、保存位置、进度与日志、主按钮。
 
-QScrollArea 让小屏幕可以滚动。
+QScrollArea 让小屏幕可以滚动；预览条的缩略图宽度随滚动区宽度自适应，窄窗口不会被撑出横向裁切。
 
 ### 13.2 DropArea
 
@@ -596,7 +596,7 @@ dragEnterEvent 判断拖入内容是否包含本地文件；dropEvent 取得路�
 
 ### 13.4 片段列表与设备选择
 
-MainWindow 使用 `list[ClipSegment]` 保存各片段。添加片段时默认从当前片段末尾开始；切换列表项前先保存当前控件值；删除后重新编号。四个设备复选框默认都不选，至少选中一项后转换按钮才会启用。
+MainWindow 使用 `list[ClipSegment]` 保存各片段。添加片段时默认从当前片段末尾开始；切换列表项前先保存当前控件值；删除后重新编号。静图格式是两张可整块点击的卡片（HEIC 默认选中、JPEG 可选）；「附加输出」里的锁屏壁纸与长曝光同样做成整卡可点的 OptionTile。
 
 ### 13.5 视频探测线程
 
@@ -641,6 +641,10 @@ APP_STYLE 是 Qt Style Sheet，类似 CSS：
 - QProgressBar::chunk 控制填充部分。
 
 视觉样式与业务逻辑分开，修改颜色不必改转换代码。
+
+### 13.10 frame_preview.py
+
+`FramePreviewStrip` 显示「起点 / 封面 / 结束」三帧。时间、画幅或封面变化时，MainWindow 先用 `_refresh_preview_spec` 同步文案与缩略图尺寸，再用 170 ms 单发 QTimer 防抖调用 `_request_preview`；`FramePreviewWorker` 在 QThread 里用 ffmpeg 抽三帧（按目标画幅居中裁切，结束帧提前 0.1 秒取样避免贴边 seek 抽空），以 PNG 字节回传主线程，过期的请求按序号丢弃。`ThumbImage` 自己画圆角裁切、占位底和选中描边，缩略图宽度在 `resizeEvent` 里按预览条可用宽度自适应。
 
 ---
 

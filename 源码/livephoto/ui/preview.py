@@ -34,26 +34,26 @@ class PreviewDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("预览效果")
         self.setModal(True)
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(480)
         self.result_choice = "save"
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
-        layout.setSpacing(14)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(12)
 
         title = QLabel("这是即将保存的成品")
-        title.setObjectName("optionTitle")
+        title.setObjectName("dialogTitle")
         layout.addWidget(title)
 
         preview = QLabel()
         preview.setObjectName("previewFrame")
         preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        preview.setMinimumHeight(240)
+        preview.setMinimumHeight(260)
         pixmap = QPixmap(str(photo)) if photo and photo.is_file() else QPixmap()
         if not pixmap.isNull():
             scaled = pixmap.scaled(
-                420,
-                240,
+                440,
+                260,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
