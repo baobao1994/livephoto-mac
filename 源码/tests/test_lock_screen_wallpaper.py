@@ -3,6 +3,7 @@
 """锁屏动态壁纸档的测试。"""
 from __future__ import annotations
 
+import struct
 import subprocess
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from livephoto.core.apple_wallpaper import (
     still_image_sample,
     write_wallpaper_mov,
 )
+from livephoto.core.camera_template import LIVE_PHOTO_INFO_KEYS_ATOM
 from livephoto.core.iso_bmff import parse_atoms
 
 
@@ -95,9 +97,9 @@ def test_the_recipe_constants_match_the_wallpaper_specification():
     assert WALLPAPER_TIMESCALE == 600
     assert WALLPAPER_FPS == 60
     assert WALLPAPER_FRAME_COUNT == 60
-    assert WALLPAPER_VIDEO_MDHD_DURATION == 620
+    assert WALLPAPER_VIDEO_MDHD_DURATION == 630
     assert WALLPAPER_MVHD_DURATION == 630
-    assert WALLPAPER_VIDEO_STTS == ((59, 10), (1, 30))
+    assert WALLPAPER_VIDEO_STTS == ((59, 10), (1, 40))
     assert INFO_TIMESCALE == 60_000
     assert INFO_SAMPLE_COUNT == 60
     assert INFO_SAMPLE_DELTA == 1_000
@@ -107,16 +109,16 @@ def test_the_recipe_constants_match_the_wallpaper_specification():
     assert len(LIVE_PHOTO_INFO_SAMPLE) == 144
 
 
-def test_the_still_sample_matches_the_native_105_byte_layout():
+def test_the_still_sample_matches_the_native_89_byte_layout():
     sample = still_image_sample(1080, 1920)
-    assert len(sample) == 105
+    assert len(sample) == 89
     # 第一条记录：still-image-time，值 -1
     assert sample[0:4] == b"\x00\x00\x00\x09"
     assert sample[8] == 0xFF
-    # 第三条记录：参考宽高
-    import struct
-
-    assert struct.unpack(">ff", sample[97:105]) == (1080.0, 1920.0)
+    # 第二条记录：80 字节的 still-image-transform
+    assert sample[9:17] == b"\x00\x00\x00\x50\x00\x00\x00\x02"
+    # 原生文件没有第三条宽高记录
+    assert sample[89:] == b""
 
 
 def test_the_info_payload_repeats_the_sample_sixty_times():
@@ -138,9 +140,13 @@ def test_a_wallpaper_mov_carries_both_metadata_tracks(
     assert LIVE_PHOTO_INFO_KEY in data
     assert STILL_IMAGE_TIME_KEY in data
     assert STILL_IMAGE_TRANSFORM_KEY in data
+    # 真机 keys 描述（含 dtyp/qsetu 校准 plist/dims/ctps）必须原样写入，
+    # 缺了它 iOS 27 会判定「动态效果不可用」。
+    assert LIVE_PHOTO_INFO_KEYS_ATOM in data
+    assert b"qsetu" in data and b"dims" in data
 
 
-def test_the_wallpaper_movie_keeps_track_ids_durations_and_drops_the_old_edit_list(
+def test_the_wallpaper_movie_keeps_track_ids_durations_and_native_edit_list(
     tmp_path: Path, hevc_video: Path
 ):
     """视频轨的 tkhd 改写不能写歪：旧实现把 duration 写到了 track_ID 上。"""
@@ -164,8 +170,16 @@ def test_the_wallpaper_movie_keeps_track_ids_durations_and_drops_the_old_edit_li
     assert video[0] == b"vide"
     assert video[1] == 1
     assert video[2] == WALLPAPER_MVHD_DURATION
-    # 原编辑列表按旧时间基算，时间基改成 600 之后必须丢掉。
-    assert b"edts" not in video[3]
+    # 真机视频轨带 edts/elst：裁掉开头 3 个帧单位，显示 1 秒。
+    assert b"edts" in video[3]
+    video_trak = _tracks(data)[0]
+    edts = _find(video_trak, b"edts")
+    assert edts is not None
+    elst = next(item for item in parse_atoms(edts) if item.type == b"elst")
+    payload = edts[elst.payload_start : elst.end]
+    assert int.from_bytes(payload[4:8], "big") == 1
+    duration, media_time, rate, _frac = struct.unpack(">IiHH", payload[8:20])
+    assert (duration, media_time, rate) == (600, 30, 1)
 
     # 新增的两条元数据轨接着用 2、3，不能和视频轨撞号。
     assert info[0] == b"meta" and info[1] == 2
@@ -308,15 +322,16 @@ def test_the_120fps_recipe_keeps_the_same_timebase_rules():
     recipe = wallpaper_recipe(120)
     assert WALLPAPER_TIMESCALE == 600
     assert recipe.frame_ticks == 5
-    assert recipe.video_stts == ((119, 5), (1, 15))
-    assert recipe.video_mdhd_duration == 610
+    assert recipe.video_stts == ((119, 5), (1, 20))
+    assert recipe.video_mdhd_duration == 615
     assert recipe.mvhd_duration == 615
     assert recipe.info_sample_count == 120
     assert recipe.info_sample_delta == 500
     assert recipe.info_samples_per_chunk == 60
     assert recipe.info_empty_edit == 15
-    # 主照片仍在 0.5 秒处：120fps 下是第 60 帧。
-    assert recipe.cover_frame == 60
+    # 主照片仍在显示时间轴 0.5 秒处：120fps 下是媒体第 63 帧
+    # （开头 3 帧被 edts 裁掉）。
+    assert recipe.cover_frame == 63
     assert len(info_payload(fps=120)) == 144 * 120
     with pytest.raises(ValueError):
         wallpaper_recipe(90)
@@ -350,7 +365,7 @@ def test_a_120fps_wallpaper_mov_rewrites_every_track_consistently(
     mdia = _find(video, b"mdia")
     mdhd = _find(mdia, b"mdhd")
     assert int.from_bytes(mdhd[12:16], "big") == WALLPAPER_TIMESCALE
-    assert int.from_bytes(mdhd[16:20], "big") == recipe.video_mdhd_duration == 610
+    assert int.from_bytes(mdhd[16:20], "big") == recipe.video_mdhd_duration == 615
 
     # info 轨的样本表应有 120 个样本，每个 500 ticks。
     info_mdia = _find(info, b"mdia")

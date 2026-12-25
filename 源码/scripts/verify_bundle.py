@@ -12,6 +12,7 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from livephoto.core.apple import inspect_live_mov, inspect_live_still
+from livephoto.core.camera_template import LIVE_PHOTO_INFO_KEYS_ATOM
 from livephoto.core.heic import read_still_size
 from livephoto.core.macos_photos import (
     PhotoImportError,
@@ -300,6 +301,16 @@ def _verify_wallpaper(
     ).stderr
     if "Video: hevc" not in banner or "hvc1" not in banner:
         raise ValueError(f"锁屏壁纸档视频不是 HEVC(hvc1)：{video_path.name}")
+    # 真机配方：10-bit Main 10、BT.709，且 live-photo-info 轨带完整 keys 描述。
+    if "Main 10" not in banner or "yuv420p10le" not in banner:
+        raise ValueError(f"锁屏壁纸档视频不是 10-bit Main 10：{video_path.name}")
+    if "bt709" not in banner:
+        raise ValueError(f"锁屏壁纸档视频不是 BT.709：{video_path.name}")
+    video_bytes = video_path.read_bytes()
+    if LIVE_PHOTO_INFO_KEYS_ATOM not in video_bytes or b"qsetu" not in video_bytes:
+        raise ValueError(
+            f"锁屏壁纸档缺少真机 live-photo-info keys 描述：{video_path.name}"
+        )
     if "Audio:" in banner:
         raise ValueError(f"锁屏壁纸档视频不应包含音频轨：{video_path.name}")
     decode = run_capture(

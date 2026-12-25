@@ -160,10 +160,12 @@ def build_wallpaper_transcode_command(
 ) -> list[str]:
     """生成锁屏动态壁纸档的视频。
 
-    与普通档位的差别：
+    配方按真机实拍 Live Photo（goLive base.mov）校准，2026-12-25 在
+    iPhone 14 / iOS 27 上实测可开启锁屏动态效果：
 
-    - **HEVC(hvc1)** 编码。Apple 认 ``hvc1`` 这个 sample entry，
-      ``hev1`` 不行。
+    - **10-bit HEVC Main 10（hvc1）**，x265 无损（CRF 0）编码，BT.709 SDR。
+      Apple 认 ``hvc1`` 这个 sample entry，``hev1`` 不行；真机视频就是
+      Main 10，8-bit 会被 iOS 27 拒绝动态壁纸。
     - **按目标刷新率输出整 1 秒**：60fps 出 60 帧、120fps 出 120 帧，
       时间戳表与 live-photo-info 样本数都跟着帧率走（见 apple_wallpaper）。
     - **分辨率按机型档位**：默认 1080×1920 竖屏；选了机型时用该机型的
@@ -187,15 +189,21 @@ def build_wallpaper_transcode_command(
         "-map",
         "0:v:0",
         "-vf",
-        f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1",
+        (
+            f"scale={width}:{height}:force_original_aspect_ratio=increase:"
+            f"flags=lanczos,crop={width}:{height},setsar=1,"
+            "format=yuv420p10le,"
+            "setparams=color_primaries=bt709:color_trc=bt709:"
+            "colorspace=bt709:range=tv"
+        ),
         "-frames:v",
         str(recipe.frame_count),
         "-c:v",
         "libx265",
         "-preset",
-        QUALITY[options.quality][0],
+        "medium",
         "-crf",
-        QUALITY[options.quality][1],
+        "0",
         "-tag:v",
         "hvc1",
         # 必须关掉 B 帧：壁纸配方的时间戳表假设帧严格递增，
@@ -203,7 +211,9 @@ def build_wallpaper_transcode_command(
         "-bf",
         "0",
         "-pix_fmt",
-        "yuv420p",
+        "yuv420p10le",
+        "-profile:v",
+        "main10",
         "-r",
         str(recipe.fps),
         "-an",

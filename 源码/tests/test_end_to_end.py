@@ -431,6 +431,9 @@ def test_a_lock_screen_wallpaper_bundle_passes_verification(
     names = {item["role"]: item["name"] for item in manifest["files"]}
     assert "wallpaper_photo" in names and "wallpaper_video" in names
     assert manifest["options"]["lock_screen_wallpaper"] is True
+    # 壁纸档也会生成自己的 .pvt 配对目录，直接整包隔空投送即可。
+    assert (bundle.directory / "src_锁屏壁纸.pvt").is_dir()
+    assert manifest["pvt_packages"] == ["src.pvt", "src_锁屏壁纸.pvt"]
 
     result = verify_bundle(bundle.directory)
     wallpaper = result["wallpaper"]

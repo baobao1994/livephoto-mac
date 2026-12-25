@@ -5,23 +5,29 @@
 iOS 17 起支持把实况照片设为锁屏壁纸，唤醒时自动播一次动画。
 但系统对这类文件有额外要求，普通实况照片不满足——所以这是一个独立的可选档位。
 
-## iOS 的判定条件
+## iOS 的判定条件（2026-12-25 真机实测校正）
 
 1. **主照片必须落在片段中间**，前后各有足够动态。
    主照片贴在片段首尾时，系统直接拒绝，提示「动态效果不可用」
    （英文界面是 "Motion Not Available"）。
 2. **视频轨要有两条 mebx 元数据轨**：
-   - ``live-photo-info``：60 个样本，每个 144 字节；
-   - ``still-image-time`` + ``still-image-transform``：1 个样本，105 字节。
-   普通的实况照片只有 ``still-image-time`` 一条。
-3. **时间基统一为 600**，编辑列表用「空编辑」表达主照片位置。
+   - ``live-photo-info``：60 个样本，每个 144 字节；sample description
+     必须是真机那套 ``keys`` 描述（带 Apple 数据类型、``qsetu`` 校准 plist、
+     ``dims`` / ``ctps`` 等，见 :mod:`camera_template`）；
+   - ``still-image-time`` + ``still-image-transform``：1 个样本，89 字节。
+3. **视频轨时间基为 600**：60 帧，``stts`` 为 59×10 + 1×40，媒体时长 630；
+   带 ``edts/elst``（裁掉开头 0.05 秒、显示 1 秒）；容器时长 630。
 
 ## 配方来源
 
-``live-photo-info`` 的样本字节取自 iOS 接受过的真实文件（中性样本，
-可原样复用）；主照片轨的样本结构与真机原生文件一致（105 字节、三条记录）。
-两段样本都由 Apple 的元数据轨机制加载，与具体的资产标识无关——
-配对标识走 ``moov/meta`` 的 ``content.identifier``，是另一条路径。
+结构逐字节对齐真机实拍的 Live Photo（goLive 项目的 ``base.mov``），
+只用标准库就能复现：
+
+- ``live-photo-info`` 的 144 字节样本在真机里就是同一段常量重复 60 次；
+- 主照片轨样本为 89 字节：still-image-time(-1) + 单位变换矩阵，**没有**宽高记录；
+- 视频轨编码为 10-bit Main 10 HEVC、1080×1920@60fps、60 帧、
+  BT.709、x265 CRF 0（见 ``transcode.build_wallpaper_transcode_command``）；
+- 配对标识走 ``moov/meta`` 的 ``content.identifier``，与静图 MakerNote 配对。
 
 ## atom 解析约定
 
@@ -40,6 +46,7 @@ from .apple import (
     _movie_metadata,
     _pascal,
 )
+from .camera_template import LIVE_PHOTO_INFO_KEYS_ATOM
 from .iso_bmff import atom, parse_atoms
 from .models import WALLPAPER_FPS_CHOICES
 
@@ -72,12 +79,14 @@ class WallpaperRecipe:
     推导规则（单位都是各自的时间基）：
 
     - 视频轨时间基固定 600；每帧 600/fps ticks（60→10，120→5），共 fps 帧；
-      末帧拉长到 3 个帧单位，避免最后一帧被系统当成不完整帧丢掉。
-      视频轨时长 = (fps + 2) 个帧单位（60→620，120→610）。
-    - 容器时长比视频轨多 1 个帧单位（60→630，120→615），保证末帧完整显示。
+      末帧拉长到 4 个帧单位（真机 60fps 为 40 ticks），
+      视频轨时长 = (fps + 3) 个帧单位（60→630，120→615）。
+    - 视频轨的编辑列表裁掉开头 3 个帧单位（60fps 为 0.05 秒），显示 1 秒。
+    - 容器时长与视频轨一致（60→630）。
     - live-photo-info 轨时间基 60000、每秒 fps 个样本，每个样本 60000/fps ticks，
       分两个 chunk 各 fps/2 个；空编辑 3 个帧单位（0.05 秒）。
-    - 主照片固定在 0.5 秒（片段正中），落在第 fps/2 帧。
+    - 主照片在显示时间轴的 0.5 秒处（片段正中），即媒体帧
+      ``3 + fps // 2``（60fps→33，120fps→63）。
     """
 
     fps: int
@@ -86,6 +95,8 @@ class WallpaperRecipe:
     video_stts: tuple[tuple[int, int], ...]
     video_mdhd_duration: int
     mvhd_duration: int
+    video_trim: int
+    video_edit_duration: int
     info_timescale: int
     info_sample_count: int
     info_sample_delta: int
@@ -105,16 +116,18 @@ def wallpaper_recipe(fps: int = WALLPAPER_FPS) -> WallpaperRecipe:
         fps=fps,
         frame_count=fps,
         frame_ticks=unit,
-        video_stts=((fps - 1, unit), (1, 3 * unit)),
-        video_mdhd_duration=(fps + 2) * unit,
+        video_stts=((fps - 1, unit), (1, 4 * unit)),
+        video_mdhd_duration=(fps + 3) * unit,
         mvhd_duration=(fps + 3) * unit,
+        video_trim=3 * unit,
+        video_edit_duration=WALLPAPER_TIMESCALE,
         info_timescale=INFO_TIMESCALE,
         info_sample_count=fps,
         info_sample_delta=info_delta,
         info_samples_per_chunk=fps // 2,
         info_empty_edit=3 * unit,
         still_empty_edit=STILL_EMPTY_EDIT,
-        cover_frame=fps // 2,
+        cover_frame=3 + fps // 2,
     )
 
 
@@ -161,18 +174,17 @@ TYPE_SINT8 = 0x41
 TYPE_TRANSFORM = 0x53
 
 
-def still_image_sample(width: int, height: int) -> bytes:
-    """构造主照片轨的样本（105 字节，与真机原生文件一致）。
+def still_image_sample(width: int = 0, height: int = 0) -> bytes:
+    """构造主照片轨的样本（89 字节，与真机原生文件一致）。
 
-    三条记录：still-image-time（值 -1）、still-image-transform（单位矩阵）、
-    参考宽高（两个 float，告诉系统这段动态的原始画幅）。
+    两条记录：still-image-time（值 -1）和 still-image-transform（单位矩阵）。
+    真机文件**没有**第三条宽高记录；之前多写 16 字节会让 iOS 27 拒绝动态壁纸。
+    ``width`` / ``height`` 仅为兼容旧调用保留，不参与编码。
     """
+    del width, height
     record1 = struct.pack(">II", 9, 1) + b"\xff"
     record2 = struct.pack(">II", 80, 2) + IDENTITY_MATRIX
-    record3 = struct.pack(">II", 16, 3) + struct.pack(
-        ">ff", float(width), float(height)
-    )
-    return record1 + record2 + record3
+    return record1 + record2
 
 
 # ------------------------------------------------------------------
@@ -275,11 +287,13 @@ def _metadata_track(
     sample_delta: int,
     chunk_offsets: list[int],
     samples_per_chunk: list[tuple[int, int]],
+    keys_atom: bytes | None = None,
 ) -> bytes:
     """构造一条 mebx 元数据轨。
 
     与普通实况照片的 still-image-time 轨同源，差别在时间基、样本数、
-    空编辑长度和键的条数。
+    空编辑长度和键的条数。``keys_atom`` 用于直接提供真机那份完整的
+    sample description 键描述（含 qsetu 校准数据）。
     """
     matrix = struct.pack(
         ">9I",
@@ -314,7 +328,8 @@ def _metadata_track(
     )
     alias = atom(b"alis", _fullbox(flags=1))
     dref = atom(b"dref", _fullbox() + struct.pack(">I", 1) + alias)
-    mebx = atom(b"mebx", b"\x00" * 6 + struct.pack(">H", 1) + _mebx_keys(entries))
+    keys = keys_atom if keys_atom is not None else _mebx_keys(entries)
+    mebx = atom(b"mebx", b"\x00" * 6 + struct.pack(">H", 1) + keys)
     stsd = atom(b"stsd", _fullbox() + struct.pack(">I", 1) + mebx)
     stts = atom(b"stts", _fullbox() + struct.pack(">III", 1, sample_count, sample_delta))
     stsc_payload = struct.pack(">I", len(samples_per_chunk))
@@ -358,11 +373,14 @@ def info_track(
         sample_delta=recipe.info_sample_delta,
         chunk_offsets=chunk_offsets,
         samples_per_chunk=[(1, per_chunk), (2, per_chunk)],
+        keys_atom=LIVE_PHOTO_INFO_KEYS_ATOM,
     )
 
 
-def still_track(track_id: int, chunk_offset: int, width: int, height: int) -> bytes:
-    """主照片轨：still-image-time + still-image-transform 两键。"""
+def still_track(
+    track_id: int, chunk_offset: int, width: int = 0, height: int = 0
+) -> bytes:
+    """主照片轨：still-image-time + still-image-transform 两键（89 字节样本）。"""
     sample = still_image_sample(width, height)
     return _metadata_track(
         track_id=track_id,
@@ -445,10 +463,28 @@ def _tkhd_layout(trak_content: bytes) -> tuple[int, int, int]:
     raise ValueError("轨道缺少 tkhd")
 
 
+def _video_edts(recipe: WallpaperRecipe) -> bytes:
+    """视频轨编辑列表：裁掉开头 3 个帧单位，显示 1 秒（与真机一致）。"""
+    elst = atom(
+        b"elst",
+        _fullbox()
+        + struct.pack(">I", 1)
+        + struct.pack(
+            ">IiHH",
+            recipe.video_edit_duration,
+            recipe.video_trim,
+            1,
+            0,
+        ),
+    )
+    return atom(b"edts", elst)
+
+
 def _patch_video_track(trak_content: bytes, recipe: WallpaperRecipe) -> bytes:
     """改写视频轨：时间基 600、时长与 stts 换成指定帧率的壁纸配方。
 
     ``trak_content`` 是 trak 的内容（不含 box 头），返回的也是内容。
+    同时写入 ``edts``（裁掉开头 3 个帧单位、显示 1 秒），与真机一致。
     """
     out = bytearray()
     for child in _children(trak_content):
@@ -491,9 +527,17 @@ def _patch_video_track(trak_content: bytes, recipe: WallpaperRecipe) -> bytes:
             struct.pack_into(">I", patched, tkhd_duration_at, recipe.mvhd_duration)
         trak = bytes(patched)
 
-        # edts：删掉。原编辑列表是按旧时间基算的，时间基改了之后
-        # 它的时长与媒体时间都不再成立（参考实现同样直接丢弃）。
-        trak = _replace_in_tree(trak, b"edts", b"")
+        # edts：不沿用原编辑列表（原时间基不对），按壁纸配方写入真机同款
+        # 的裁剪编辑。真机 base.mov 的视频轨有 elst [(600, 30)]，删掉它
+        # 会让 iOS 27 判定视频时长不完整，锁屏动态开关无法打开。
+        rebuilt = bytearray()
+        for child in _children(trak):
+            if child.type == b"edts":
+                continue
+            rebuilt += trak[child.start : child.end]
+            if child.type == b"tkhd":
+                rebuilt += _video_edts(recipe)
+        trak = bytes(rebuilt)
 
         # stts 在 minf/stbl 里，需要两层替换。
         stbl_content = None
@@ -561,11 +605,12 @@ def write_wallpaper_mov(
 
     与普通实况照片相比多了这些：
 
-    - 两条 mebx 元数据轨（``live-photo-info`` 与主照片轨）；
-    - 视频轨的时间基与时长按 ``fps`` 对应的壁纸配方改写；
+    - 两条 mebx 元数据轨（``live-photo-info`` 带真机 keys 描述，与主照片轨）；
+    - 视频轨的时间基、stts、时长与 edts 按 ``fps`` 对应的壁纸配方改写；
     - mdat 尾部追加了两段样本数据。
 
-    输入应当是已经用 HEVC(hvc1) 编码、``fps`` 帧每秒且共 ``fps`` 帧的视频。
+    输入应当是已经按真机配方编码的 10-bit Main 10 HEVC（hvc1）、
+    ``fps`` 帧每秒且共 ``fps`` 帧的视频。
     """
     recipe = wallpaper_recipe(fps)
     identifier = _canonical_asset_id(asset_id)

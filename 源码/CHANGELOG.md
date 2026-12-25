@@ -4,7 +4,21 @@
 
 ## 未发布
 
-### 重大变更
+### 修复
+
+- **锁屏动态壁纸真机配方（2026-12-25）**：对照开源 goLive 附带的真机实拍 Live Photo（`base.mov`）逐字节校正壁纸档，
+  并在 **iPhone 14 / iOS 27** 真机确认可正常开启锁屏动态效果（`livephoto-check` 7 项全过、模拟器 PhotoKit 通过）：
+  - `live-photo-info` 轨的 `keys` 描述改用真机 523 字节完整版本（含 `dtyp`、`qsetu` 校准 plist、`dims`、`ctps`），
+    新增 `livephoto/core/camera_template.py`（数据来自 goLive，Apache-2.0，已登记到 `THIRD_PARTY_NOTICES.md`）；
+  - 主照片轨样本从 105 字节改为真机 **89 字节**（去掉多余的宽高记录）；
+  - 视频轨写入真机同款 `edts/elst`（裁掉开头 3 帧、显示 1 秒），60fps 的 stts 改为 `59×10 + 1×40`、mdhd 630；
+    120fps 按同一规律推为 `119×5 + 1×20`、mdhd 615、elst `(600, 15)`（120fps 未做真机验证）；
+  - 壁纸视频改为 **10-bit HEVC Main 10（yuv420p10le）、x265 CRF 0、BT.709**；封面取媒体第 33 帧（显示时间 0.5s）；
+  - 成品目录自动为壁纸档生成 `*_锁屏壁纸.pvt` 配对目录，`manifest.json` 增加 `pvt_packages`；
+  - `scripts/verify_bundle.py` 增加 Main 10 / BT.709 / 真机 keys 描述校验。
+  - ⚠️ 12-24 记录里的旧配方（`(59, 10)+(1, 30)`、mdhd 620、无 edts、8-bit、105 字节样本）与按旧配方生成的
+    `231931` / `231940` 等成品已失效，仅作历史留存；真机请用 12-25 之后重新生成的成品（如 `IMG_7686_Live图_20261225_141047`）。
+- **锁屏动态壁纸按机型与刷新率生成（2026-12-24 晚，配方已被 12-25 真机配方取代）**：新增 `core/wallpaper_devices.py`，内置 26 档机型
 
 - **只做 Apple 实况照片，移除全部 Android 支持。**
   Android Motion Photo、vivo/iQOO OriginOS 动态照片与 Windows 通用媒体档位已全部删除。

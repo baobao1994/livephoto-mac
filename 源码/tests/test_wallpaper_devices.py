@@ -26,25 +26,28 @@ def test_wallpaper_recipe_scales_with_refresh_rate():
     recipe120 = wallpaper_recipe(120)
 
     assert recipe60.frame_count == 60
-    assert recipe60.video_stts == ((59, 10), (1, 30))
-    assert recipe60.video_mdhd_duration == 620
+    assert recipe60.video_stts == ((59, 10), (1, 40))
+    assert recipe60.video_mdhd_duration == 630
     assert recipe60.mvhd_duration == 630
+    assert recipe60.video_trim == 30
+    assert recipe60.video_edit_duration == 600
     assert recipe60.info_sample_delta == 1000
     assert recipe60.info_samples_per_chunk == 30
     assert recipe60.info_empty_edit == 30
-    assert recipe60.cover_frame == 30
+    assert recipe60.cover_frame == 33
 
     # 120fps：时间基仍是 600，每帧 5 ticks；共 120 帧。
     assert recipe120.frame_count == 120
-    assert recipe120.video_stts == ((119, 5), (1, 15))
-    assert recipe120.video_mdhd_duration == 610
+    assert recipe120.video_stts == ((119, 5), (1, 20))
+    assert recipe120.video_mdhd_duration == 615
     assert recipe120.mvhd_duration == 615
+    assert recipe120.video_trim == 15
     assert recipe120.info_sample_count == 120
     assert recipe120.info_sample_delta == 500
     assert recipe120.info_samples_per_chunk == 60
     assert recipe120.info_empty_edit == 15
-    # 主照片依然在 0.5 秒处（第 60 帧）。
-    assert recipe120.cover_frame == 60
+    # 主照片依然在显示时间轴 0.5 秒处（媒体第 63 帧）。
+    assert recipe120.cover_frame == 63
     assert len(info_payload(fps=120)) == 144 * 120
     with pytest.raises(ValueError):
         wallpaper_recipe(90)

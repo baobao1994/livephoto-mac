@@ -57,9 +57,10 @@ SOFTWARE_NAME = "Video to Live Photo"
 # 分辨率取机型屏幕像素（宽高取偶），刷新率 60/120fps。
 WALLPAPER_WIDTH = 1080
 WALLPAPER_HEIGHT = 1920
-# 主照片固定在 0.5 秒处（片段正中）：60fps 时是第 30 帧，120fps 时是第 60 帧。
+# 主照片固定在显示时间轴 0.5 秒处（片段正中）；视频轨开头 3 帧被
+# edts 裁掉，所以 60fps 取媒体第 33 帧、120fps 取第 63 帧。
 WALLPAPER_STILL_TIME = 0.5
-WALLPAPER_COVER_FRAME = 30
+WALLPAPER_COVER_FRAME = 33
 
 
 def _ensure_free_space(output_dir: Path, source: Path) -> None:
@@ -514,6 +515,16 @@ class Converter:
                 selected_paths["iphone_video"],
             )
             pvt_paths.append(pvt_dir)
+            # 壁纸档也单独打一份 .pvt：它的静图/视频与主配对不同，直接把
+            # *_锁屏壁纸.pvt 整个文件夹隔空投送，iPhone 才能按壁纸档配对。
+            if "wallpaper_photo" in selected_paths and "wallpaper_video" in selected_paths:
+                wallpaper_pvt_dir = write_pvt(
+                    temp_dir
+                    / pvt_directory_name(selected_paths["wallpaper_photo"].stem),
+                    selected_paths["wallpaper_photo"],
+                    selected_paths["wallpaper_video"],
+                )
+                pvt_paths.append(wallpaper_pvt_dir)
 
             common_frame.unlink(missing_ok=True)
             common_jpeg.unlink(missing_ok=True)
@@ -563,6 +574,7 @@ class Converter:
                     "warnings": warnings,
                 },
                 "pvt_package": pvt_paths[0].name if pvt_paths else "",
+                "pvt_packages": [path.name for path in pvt_paths],
                 "files": [
                     {
                         "role": role,
