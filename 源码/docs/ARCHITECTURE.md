@@ -116,8 +116,9 @@ iOS 17 起可以把实况照片设为锁屏壁纸，唤醒时自动播一次动�
 - 壁纸档同时自动生成 `*_锁屏壁纸.pvt` 配对目录（与主配对的 `.pvt` 并列）。
 
 > 真机验证：2026-12-25，iPhone 14 / iOS 27，通用档 1080×1920@60fps 的壁纸 `.pvt` 可正常开启锁屏动态开关；
-> `livephoto-check` 7 项与 iOS 模拟器 PhotoKit（iOS 27.2）均通过。其它机型分辨率与 120fps 档尚未做真机验证，
-> 120fps 仅通过文件结构、模拟器 PhotoKit 与 ffmpeg 全解码校验（见《真机验证说明》第 4 节）。
+> `livephoto-check` 7 项与 iOS 模拟器 PhotoKit（iOS 27.2）均通过。其它机型分辨率与 120fps 档尚未做真机验证：
+> 120fps 样张（通用 1080×1920 与 iPhone 16 Pro 1206×2622）已生成，均通过 `verify_bundle`、`livephoto-check`
+> 与模拟器 PhotoKit，ffprobe 输出 120/1、120 帧，待 ProMotion 机型实测（见《真机验证说明》第 4 节）。
 
 `apple_wallpaper.write_wallpaper_mov` 负责 MOV 组装。这个模块内部一律用"内容"（不含 box 头）传递 atom，只有最外层用 `atom(kind, content)` 包回去时才加上头——混用两套偏移语义是这块最容易出错的地方。
 
