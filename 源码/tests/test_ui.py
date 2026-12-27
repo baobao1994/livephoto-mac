@@ -775,6 +775,33 @@ def _pump(app, predicate, timeout: float = 15.0) -> bool:
     return predicate()
 
 
+def test_real_video_drop_flow_and_thread_cleanup(app, tmp_path: Path):
+    """真实探测 + 缩略图 + 播放器首帧同时起线程，结束后应在主线程正常回收。"""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("需要 ffmpeg 才能测试真实导入链路")
+    video = _make_testsrc_video(tmp_path, seconds=3.0)
+    window = MainWindow()
+    try:
+        window.set_input_path(str(video))
+        assert _pump(app, lambda: window._video_info is not None, timeout=10)
+        assert _pump(app, lambda: window._preview_thread is None, timeout=10)
+        player = window.player
+        assert _pump(
+            app,
+            lambda: player._seek_thread is None and not player.stage._pixmap.isNull(),
+            timeout=10,
+        ), "载入后没有画出首帧"
+
+        player.play()
+        assert _pump(app, lambda: player.current_position() > 0.2, timeout=8)
+        player.pause()
+        player.seek(1.0)
+        assert _pump(app, lambda: player._seek_thread is None, timeout=8)
+    finally:
+        window.close()
+        _pump(app, lambda: True, timeout=0.3)
+
+
 def test_video_player_plays_pauses_and_seeks_real_video(app, tmp_path: Path):
     tools = Toolchain.discover()
     video = _make_testsrc_video(tmp_path)

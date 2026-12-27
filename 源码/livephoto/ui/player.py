@@ -45,7 +45,12 @@ from PySide6.QtWidgets import (
 
 from ..core.models import VideoInfo
 from ..core.tools import Toolchain
-from .frame_preview import FramePreviewWorker, frame_fit_size, stop_worker_thread
+from .frame_preview import (
+    FramePreviewWorker,
+    dispose_worker_thread,
+    frame_fit_size,
+    stop_worker_thread,
+)
 from .time_spinbox import format_time
 
 # 播放帧率：预览够顺滑，解码压力也小。
@@ -823,7 +828,7 @@ class VideoPlayer(QFrame):
             parent=self,
         )
         session.frame_ready.connect(self._on_frame)
-        session.finished.connect(lambda sid=sid: self._on_session_finished(sid))
+        session.finished.connect(self._on_playback_thread_finished)
         self._session = session
         self._active_sid = sid
         session.start()
@@ -837,11 +842,10 @@ class VideoPlayer(QFrame):
             return
         session.stop()
         if session.wait(1000):
-            session.deleteLater()
+            dispose_worker_thread(session, None)
         else:
             self._zombies.append(session)
-            session.finished.connect(session.deleteLater)
-            session.finished.connect(lambda: self._zombies.remove(session) if session in self._zombies else None)
+            session.finished.connect(self._on_zombie_finished)
 
     @Slot(int, object, float)
     def _on_frame(self, sid: int, image: object, position: float) -> None:
@@ -855,13 +859,26 @@ class VideoPlayer(QFrame):
         self._sync_time_label()
         self.positionChanged.emit(self._position)
 
+    @Slot()
+    def _on_playback_thread_finished(self) -> None:
+        session = self.sender()
+        if isinstance(session, PlaybackSession):
+            self._on_session_finished(session.session_id)
+
+    @Slot()
+    def _on_zombie_finished(self) -> None:
+        session = self.sender()
+        if isinstance(session, PlaybackSession) and session in self._zombies:
+            self._zombies.remove(session)
+            dispose_worker_thread(session, None)
+
     def _on_session_finished(self, sid: int) -> None:
         if sid != self._active_sid or not self._playing:
             return
         session = self._session
         self._session = None
         if session is not None:
-            session.deleteLater()
+            dispose_worker_thread(session, None)
         range_start, range_end = self._range_for_playback()
         if range_end - range_start < 0.05:
             self.pause()
@@ -890,8 +907,6 @@ class VideoPlayer(QFrame):
         thread.started.connect(worker.run)
         worker.finished.connect(self._on_seek_frame)
         worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._on_seek_thread_finished)
         self._seek_thread = thread
         self._seek_worker = worker
@@ -911,8 +926,11 @@ class VideoPlayer(QFrame):
             self.stage.set_pixmap(pixmap)
 
     def _on_seek_thread_finished(self) -> None:
+        thread = self._seek_thread
+        worker = self._seek_worker
         self._seek_thread = None
         self._seek_worker = None
+        dispose_worker_thread(thread, worker)
         pending = self._seek_pending
         self._seek_pending = None
         if pending is not None and not self._playing and self._source is not None:

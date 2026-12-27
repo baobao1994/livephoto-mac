@@ -65,6 +65,7 @@ from .frame_preview import (
     FramePreviewStrip,
     FramePreviewWorker,
     END_PREVIEW_MARGIN,
+    dispose_worker_thread,
     preview_thumb_size,
     stop_worker_thread,
 )
@@ -1132,8 +1133,6 @@ class MainWindow(QMainWindow):
         thread.started.connect(worker.run)
         worker.finished.connect(self._on_preview_finished)
         worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._preview_thread_finished)
         self._preview_thread = thread
         self._preview_worker = worker
@@ -1146,8 +1145,11 @@ class MainWindow(QMainWindow):
             self.preview_strip.set_frames(frames)
 
     def _preview_thread_finished(self) -> None:
+        thread = self._preview_thread
+        worker = self._preview_worker
         self._preview_thread = None
         self._preview_worker = None
+        dispose_worker_thread(thread, worker)
         if self._preview_pending:
             self._preview_pending = False
             if not self._busy and self._video_info is not None:
@@ -1298,16 +1300,17 @@ class MainWindow(QMainWindow):
         worker.succeeded.connect(self.apply_video_info)
         worker.failed.connect(self._probe_failed)
         worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
         self._probe_thread = thread
         self._probe_worker = worker
         thread.finished.connect(self._probe_thread_finished)
         thread.start()
 
     def _probe_thread_finished(self) -> None:
+        thread = self._probe_thread
+        worker = self._probe_worker
         self._probe_thread = None
         self._probe_worker = None
+        dispose_worker_thread(thread, worker)
 
     def apply_video_info(self, info: VideoInfo) -> None:
         duration = max(0.0, info.duration)
@@ -1682,8 +1685,6 @@ class MainWindow(QMainWindow):
         worker.completed.connect(self._on_completed)
         worker.failed.connect(self._on_failed)
         worker.finished.connect(thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        thread.finished.connect(thread.deleteLater)
         thread.finished.connect(self._conversion_thread_finished)
         self._convert_thread = thread
         self._convert_worker = worker
@@ -1807,8 +1808,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "转换失败", message)
 
     def _conversion_thread_finished(self) -> None:
+        thread = self._convert_thread
+        worker = self._convert_worker
         self._convert_thread = None
         self._convert_worker = None
+        dispose_worker_thread(thread, worker)
 
     def cancel_conversion(self) -> None:
         if self._convert_worker:

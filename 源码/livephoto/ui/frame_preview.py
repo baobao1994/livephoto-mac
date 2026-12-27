@@ -48,7 +48,30 @@ _SLOT_TITLES = (("start", "起点"), ("cover", "封面"), ("end", "结束"))
 
 # 极少数情况下（ffmpeg 卡在系统 IO）等待超时：把线程从父控件摘下来交给这里，
 # 等它自然结束后再释放，避免父控件销毁时连带销毁仍在运行的 QThread 导致崩溃。
-_ORPHAN_THREADS: list[QThread] = []
+# 同时保活 worker，防止工作线程还没退出时 Python 包装对象被提前回收。
+_ORPHAN_THREADS: list[tuple[QThread, object | None]] = []
+
+
+def dispose_worker_thread(thread: QThread | None, worker: object = None) -> None:
+    """在 GUI 线程释放已经结束的后台线程和 worker。
+
+    PySide6 6.12 下如果把 ``worker.deleteLater`` / ``thread.deleteLater`` 直接
+    连到工作线程发出的 ``finished`` 信号，销毁 Shiboken 包装对象会落在工作线程
+    收尾阶段；同时结束多个 QThread 时会触发 SIGSEGV。统一改为等线程真正结束后
+    回到 GUI 线程再 deleteLater。
+    """
+    if thread is not None:
+        try:
+            thread.deleteLater()
+        except RuntimeError:
+            pass
+    if worker is not None:
+        delete_later = getattr(worker, "deleteLater", None)
+        if callable(delete_later):
+            try:
+                delete_later()
+            except RuntimeError:
+                pass
 
 
 def stop_worker_thread(thread: QThread | None, worker: object = None, wait_ms: int = 3000) -> None:
@@ -62,16 +85,20 @@ def stop_worker_thread(thread: QThread | None, worker: object = None, wait_ms: i
         except Exception:
             pass
     if not thread.isRunning():
+        dispose_worker_thread(thread, worker)
         return
     thread.quit()
     if thread.wait(wait_ms):
+        dispose_worker_thread(thread, worker)
         return
     thread.setParent(None)
-    _ORPHAN_THREADS.append(thread)
+    _ORPHAN_THREADS.append((thread, worker))
 
     def _forget() -> None:
-        if thread in _ORPHAN_THREADS:
-            _ORPHAN_THREADS.remove(thread)
+        for item in list(_ORPHAN_THREADS):
+            if item[0] is thread:
+                _ORPHAN_THREADS.remove(item)
+                dispose_worker_thread(item[0], item[1])
 
     thread.finished.connect(_forget)
 

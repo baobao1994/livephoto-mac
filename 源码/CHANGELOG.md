@@ -6,6 +6,10 @@
 
 ### 修复
 
+- **修复拖入视频后界面崩溃（2026-12-27）**：PySide6 6.12 下将 `worker.deleteLater` / `thread.deleteLater`
+  直接连到工作线程发出的 `finished` 信号时，探测、缩略图与播放器首帧等多个后台线程同时结束，
+  会在工作线程收尾阶段销毁 Shiboken 包装对象并触发 SIGSEGV。新增 `dispose_worker_thread`
+  统一回到 GUI 线程再 `deleteLater`，覆盖主窗口后台任务与播放器播放/抽帧会话，并补充真实视频导入链路回归测试。
 - **锁屏动态壁纸真机配方（2026-12-25）**：对照开源 goLive 附带的真机实拍 Live Photo（`base.mov`）逐字节校正壁纸档，
   并在 **iPhone 14 / iOS 27** 真机确认可正常开启锁屏动态效果（`livephoto-check` 7 项全过、模拟器 PhotoKit 通过）：
   - `live-photo-info` 轨的 `keys` 描述改用真机 523 字节完整版本（含 `dtyp`、`qsetu` 校准 plist、`dims`、`ctps`），
