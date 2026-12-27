@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 杨振
-"""时间点帧预览：起点 / 封面 / 结束三帧缩略图。
+"""时间点帧预览：起点 / 封面 / 结束三帧胶片条。
 
 用户调「片段开始 / 片段时长 / 封面时刻」时，如果只能看时间数字，
 没人知道那一秒到底拍到了什么。这里用 ffmpeg 后台抽三帧，按目标画幅
@@ -30,6 +30,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLay
 
 from ..core.models import VideoInfo, aspect_target_size
 from ..core.tools import Toolchain
+from .icons import draw_icon
 from .time_spinbox import format_time
 
 # 抽帧分辨率：320 长边的盒子，够全屏缩放也够细腻，ffmpeg 出图很快。
@@ -257,8 +258,9 @@ class FramePreviewWorker(QObject):
             self.finished.emit(self.request_id, frames)
 
 
+
 class ThumbImage(QWidget):
-    """自绘圆角缩略图：有图时按比例铺满裁切，没图时画占位底；可点击。"""
+    """自绘圆角缩略图：铺满裁切 + 左下角时间/左上角小标题；封面格带黄色描边。"""
 
     clicked = Signal()
 
@@ -267,6 +269,9 @@ class ThumbImage(QWidget):
         self._pixmap = QPixmap()
         self._highlight = False
         self._hover = False
+        self._title = ""
+        self._time_text = "—"
+        self._badge = ""
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setFixedSize(THUMB_DEFAULT[0], THUMB_DEFAULT[1])
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -309,13 +314,21 @@ class ThumbImage(QWidget):
             self._highlight = highlight
             self.update()
 
+    def set_texts(self, title: str, time_text: str, badge: str = "") -> None:
+        self._title = title
+        self._time_text = time_text
+        self._badge = badge
+        self.update()
+
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        rect = QRectF(self.rect()).adjusted(1.2, 1.2, -1.2, -1.2)
         path = QPainterPath()
-        path.addRoundedRect(rect, THUMB_RADIUS, THUMB_RADIUS)
+        path.addRoundedRect(rect, 8.5, 8.5)
+        enabled = self.isEnabled()
+
         if not self._pixmap.isNull():
             painter.save()
             painter.setClipPath(path)
@@ -329,22 +342,90 @@ class ThumbImage(QWidget):
                     Qt.TransformationMode.SmoothTransformation,
                 ),
             )
+            # 底部压暗，保证时间文字可读
+            gradient = QLinearGradient(0.0, rect.bottom() - rect.height() * 0.55, 0.0, rect.bottom())
+            gradient.setColorAt(0.0, QColor(0, 0, 0, 0))
+            gradient.setColorAt(1.0, QColor(0, 0, 0, 158))
+            painter.fillRect(rect, gradient)
+            top_gradient = QLinearGradient(0.0, rect.top(), 0.0, rect.top() + rect.height() * 0.42)
+            top_gradient.setColorAt(0.0, QColor(0, 0, 0, 96))
+            top_gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+            painter.fillRect(rect, top_gradient)
             painter.restore()
         else:
             gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-            gradient.setColorAt(0.0, QColor("#EEF1F8"))
-            gradient.setColorAt(1.0, QColor("#E2E8F3"))
+            if enabled:
+                gradient.setColorAt(0.0, QColor("#E6E6EC"))
+                gradient.setColorAt(1.0, QColor("#D8D8E0"))
+            else:
+                gradient.setColorAt(0.0, QColor("#ECECF0"))
+                gradient.setColorAt(1.0, QColor("#E2E2E8"))
             painter.fillPath(path, gradient)
-            painter.setPen(QColor("#A7B3C8"))
-            font = QFont(painter.font())
-            font.setPointSize(13)
-            font.setWeight(QFont.Weight.DemiBold)
-            painter.setFont(font)
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "—")
-        pen = QPen(QColor("#5B6CFF") if self._highlight else QColor("#DCE2EE"))
-        if self._hover and not self._highlight:
-            pen = QPen(QColor("#9AA8FF"))
-        pen.setWidthF(2.0 if (self._highlight or self._hover) else 1.0)
+            painter.save()
+            painter.setClipPath(path)
+            draw_icon(
+                painter,
+                "film",
+                QRectF(rect.center().x() - 11, rect.center().y() - 11, 22, 22),
+                QColor(255, 255, 255, 150) if enabled else QColor(255, 255, 255, 110),
+                1.6,
+            )
+            painter.restore()
+
+        # 左上角标题 / 封面徽标
+        title_font = QFont(self.font())
+        title_font.setPixelSize(10)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(title_font)
+        metrics = painter.fontMetrics()
+        if self._highlight:
+            badge_text = f"封面 · {self._badge}" if self._badge else "封面"
+            badge_width = metrics.horizontalAdvance(badge_text) + 12.0
+            badge_rect = QRectF(rect.left() + 5.0, rect.top() + 5.0, badge_width, 17.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#F7CB55") if enabled else QColor("#D9C58B"))
+            painter.drawRoundedRect(badge_rect, 4.5, 4.5)
+            painter.setPen(QColor("#3B2B00"))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
+        else:
+            painter.setPen(QColor(0, 0, 0, 90))
+            painter.drawText(
+                QRectF(rect.left() + 7.0, rect.top() + 6.0, rect.width() - 14.0, 16.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                self._title,
+            )
+            painter.setPen(QColor(255, 255, 255, 235) if enabled else QColor(255, 255, 255, 160))
+            painter.drawText(
+                QRectF(rect.left() + 6.0, rect.top() + 5.0, rect.width() - 14.0, 16.0),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                self._title,
+            )
+
+        # 左下角时间
+        time_font = QFont(self.font())
+        time_font.setPixelSize(13 if len(self._time_text) <= 8 else 11)
+        time_font.setWeight(QFont.Weight.Bold)
+        painter.setFont(time_font)
+        time_rect = QRectF(rect.left() + 6.0, rect.bottom() - 22.0, rect.width() - 12.0, 18.0)
+        painter.setPen(QColor(0, 0, 0, 110))
+        painter.drawText(
+            time_rect.translated(0.0, 1.0),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self._time_text,
+        )
+        painter.setPen(QColor("#FFFFFF") if enabled else QColor(255, 255, 255, 175))
+        painter.drawText(
+            time_rect,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            self._time_text,
+        )
+
+        if self._highlight:
+            pen = QPen(QColor("#F5C84B") if enabled else QColor("#D9C58B"), 2.4)
+        elif self._hover and enabled:
+            pen = QPen(QColor("#C9B5F5"), 1.8)
+        else:
+            pen = QPen(QColor(0, 0, 0, 34), 1.0)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(path)
@@ -366,70 +447,179 @@ class ThumbImage(QWidget):
         )
 
 
-class FramePreviewStrip(QFrame):
-    """起点 / 封面 / 结束三格预览条（宽度自适应，点缩略图可跳转）。"""
+class _FilmRangeArea(QWidget):
+    """紫色范围框：左右两端是可拖动的手柄（‹ / ›）。"""
 
-    thumb_clicked = Signal(str)
+    grip_pressed = Signal(str)
+    grip_dragged = Signal(str, float)
+    grip_released = Signal(str)
+
+    GRIP_WIDTH = 20
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("previewStrip")
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(self.GRIP_WIDTH, 4, self.GRIP_WIDTH, 4)
+        self._layout.setSpacing(6)
+        self._hover_edge: str | None = None
+        self._drag_edge: str | None = None
+        self._press_x = 0.0
+        self.setMouseTracking(True)
+
+    def _edge_at(self, x: float) -> str | None:
+        if x <= self.GRIP_WIDTH:
+            return "start"
+        if x >= self.width() - self.GRIP_WIDTH:
+            return "end"
+        return None
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if self._drag_edge is not None:
+            self.grip_dragged.emit(self._drag_edge, event.position().x() - self._press_x)
+            event.accept()
+            return
+        edge = self._edge_at(event.position().x()) if self.isEnabled() else None
+        if edge != self._hover_edge:
+            self._hover_edge = edge
+            self.setCursor(
+                Qt.CursorShape.SizeHorCursor if edge else Qt.CursorShape.ArrowCursor
+            )
+            self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self._hover_edge = None
+        if self._drag_edge is None:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            edge = self._edge_at(event.position().x())
+            if edge is not None:
+                self._drag_edge = edge
+                self._press_x = event.position().x()
+                self.grip_pressed.emit(edge)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton and self._drag_edge is not None:
+            edge = self._drag_edge
+            self._drag_edge = None
+            self.grip_released.emit(edge)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        enabled = self.isEnabled()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#7A46D8") if enabled else QColor("#BBA7E4"))
+        painter.drawRoundedRect(rect, 11.0, 11.0)
+
+        # 手柄高亮
+        for edge, grip_rect in (
+            ("start", QRectF(0.5, 0.5, self.GRIP_WIDTH - 1, self.height() - 1)),
+            ("end", QRectF(self.width() - self.GRIP_WIDTH + 0.5, 0.5, self.GRIP_WIDTH - 1, self.height() - 1)),
+        ):
+            if self._hover_edge == edge or self._drag_edge == edge:
+                highlight = QPainterPath()
+                highlight.addRoundedRect(rect, 11.0, 11.0)
+                inner = QPainterPath()
+                inner.addRect(grip_rect)
+                painter.save()
+                painter.setClipPath(highlight.intersected(inner))
+                painter.fillRect(grip_rect, QColor(255, 255, 255, 34))
+                painter.restore()
+
+        icon_color = QColor(255, 255, 255, 240) if enabled else QColor(255, 255, 255, 160)
+        center_y = self.height() / 2.0
+        draw_icon(
+            painter,
+            "chevron_left",
+            QRectF(4.0, center_y - 7.0, 14.0, 14.0),
+            icon_color,
+            2.0,
+        )
+        draw_icon(
+            painter,
+            "chevron_right",
+            QRectF(self.width() - 18.0, center_y - 7.0, 14.0, 14.0),
+            icon_color,
+            2.0,
+        )
+        painter.end()
+
+
+class FramePreviewStrip(QFrame):
+    """胶片条：起点 / 封面 / 结束三格缩略图，外圈紫色范围框可拖两端手柄。"""
+
+    thumb_clicked = Signal(str)
+    range_dragged = Signal(str, float, float)
+
+    STRIP_HEIGHT = 92
+    THUMB_HEIGHT = 68
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("filmStrip")
+        self.setFixedHeight(self.STRIP_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        left, top, right, bottom = STRIP_MARGINS
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(left, top, right, bottom)
-        outer.setSpacing(9)
-        header = QHBoxLayout()
-        header.setSpacing(8)
-        title = QLabel("关键帧预览")
-        title.setObjectName("previewTitle")
-        self.hint_label = QLabel("点击缩略图跳到对应画面")
-        self.hint_label.setObjectName("previewHint")
-        header.addWidget(title)
-        header.addStretch(1)
-        header.addWidget(self.hint_label)
-        outer.addLayout(header)
-        row = QHBoxLayout()
-        row.setSpacing(THUMB_GAP)
-        row.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(8, 8, 8, 8)
+        outer.setSpacing(0)
+        self.range_area = _FilmRangeArea(self)
+        outer.addWidget(self.range_area)
+        outer.addStretch(1)
+
         self.thumbs: dict[str, ThumbImage] = {}
-        self.captions: dict[str, QLabel] = {}
+        self._captions: dict[str, str] = {}
         for key, title_text in _SLOT_TITLES:
-            column = QVBoxLayout()
-            column.setSpacing(6)
-            column.setAlignment(Qt.AlignmentFlag.AlignHCenter)
             thumb = ThumbImage()
-            thumb.setToolTip(f"点击跳到{title_text}")
+            thumb.setToolTip(f"点击跳到{title_text}画面")
             thumb.clicked.connect(lambda key=key: self.thumb_clicked.emit(key))
-            caption = QLabel(f"{title_text} —")
-            caption.setObjectName("thumbCaption")
-            caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            column.addWidget(thumb, 0, Qt.AlignmentFlag.AlignHCenter)
-            column.addWidget(caption)
+            thumb.set_texts(title_text, "—")
+            self.range_area._layout.addWidget(thumb)
             self.thumbs[key] = thumb
-            self.captions[key] = caption
-            row.addLayout(column)
-        row.addStretch(1)
-        outer.addLayout(row)
+            self._captions[key] = f"{title_text} —"
         self._ratio = 16 / 9
         self._custom_cover = False
+        self._start = 0.0
+        self._duration = 0.0
+        self._cover = 0.0
+        self._recommended = False
+        self._drag_base: tuple[float, float] | None = None
+        self.range_area.grip_pressed.connect(self._on_grip_pressed)
+        self.range_area.grip_dragged.connect(self._on_grip_dragged)
+        self.range_area.grip_released.connect(self._on_grip_released)
+        self._fit_thumbs()
 
+    # ── 尺寸 ────────────────────────────────────────────────
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        # 不让三张固定尺寸的缩略图把滚动区撑宽：宽度由外部布局决定。
-        return QSize(280, 112)
+        return QSize(240, self.STRIP_HEIGHT)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         super().resizeEvent(event)
         self._fit_thumbs()
 
     def _fit_thumbs(self) -> None:
-        left, _top, right, _bottom = STRIP_MARGINS
-        available = max(self.width() - left - right, 300) - 2 * THUMB_GAP
-        per_thumb = max(40, available // 3)
-        box = (min(THUMB_MAX[0], per_thumb), THUMB_MAX[1])
-        width, height = _fit_box(self._ratio, box)
+        thumb_height = self.THUMB_HEIGHT
+        width = int(round(thumb_height * self._ratio))
+        width = max(38, min(132, width))
         for thumb in self.thumbs.values():
-            thumb.set_size(width, height)
+            thumb.set_size(width, thumb_height)
+        grip = _FilmRangeArea.GRIP_WIDTH
+        area_width = 2 * grip + 3 * width + 2 * 6
+        self.range_area.setFixedWidth(area_width)
+
+    # ── 文案 ────────────────────────────────────────────────
+    def caption(self, key: str) -> str:
+        return self._captions.get(key, "")
 
     def set_spec(
         self,
@@ -442,33 +632,31 @@ class FramePreviewStrip(QFrame):
         custom_cover: bool,
         recommended: bool = False,
     ) -> None:
-        """同步时间文案、画幅比例与缩略图尺寸（不抽帧）。
-
-        ``recommended`` 为真时封面文案带「推荐」角标（表示当前封面就是片段正中）。
-        """
+        """同步时间文案、画幅比例与缩略图尺寸（不抽帧）。"""
         self._ratio = _ratio_for(info, aspect)
         self._fit_thumbs()
         self._custom_cover = custom_cover
-        self.thumbs["cover"].set_highlight(True)
-        self.captions["start"].setText(f"起点 {format_time(max(0.0, start))}")
-        if custom_cover:
-            self.captions["cover"].setText("封面 · 自定义图片")
-        elif recommended:
-            self.captions["cover"].setText(
-                f"封面 {format_time(max(0.0, cover))} · 推荐"
-            )
-        else:
-            self.captions["cover"].setText(f"封面 {format_time(max(0.0, cover))}")
-        self.captions["end"].setText(
-            f"结束 {format_time(max(0.0, start + duration))}"
-        )
-        self.captions["cover"].setProperty("accent", True)
-        self._repolish(self.captions["cover"])
+        self._start = max(0.0, start)
+        self._duration = max(0.0, duration)
+        self._cover = max(0.0, cover)
+        self._recommended = recommended
 
-    @staticmethod
-    def _repolish(widget: QWidget) -> None:
-        widget.style().unpolish(widget)
-        widget.style().polish(widget)
+        start_text = format_time(self._start)
+        end_text = format_time(self._start + self._duration)
+        self.thumbs["start"].set_texts("起点", start_text)
+        self._captions["start"] = f"起点 {start_text}"
+        self.thumbs["cover"].set_highlight(True)
+        if custom_cover:
+            self.thumbs["cover"].set_texts("封面", "自定义图片")
+            self._captions["cover"] = "封面 · 自定义图片"
+        elif recommended:
+            self.thumbs["cover"].set_texts("封面", format_time(self._cover), "推荐")
+            self._captions["cover"] = f"封面 {format_time(self._cover)} · 推荐"
+        else:
+            self.thumbs["cover"].set_texts("封面", format_time(self._cover))
+            self._captions["cover"] = f"封面 {format_time(self._cover)}"
+        self.thumbs["end"].set_texts("结束", end_text)
+        self._captions["end"] = f"结束 {end_text}"
 
     def set_custom_cover(self, pixmap: QPixmap | None) -> None:
         if self._custom_cover and pixmap is not None and not pixmap.isNull():
@@ -498,4 +686,31 @@ class FramePreviewStrip(QFrame):
         self._custom_cover = False
         self.clear_frames()
         for key, title_text in _SLOT_TITLES:
-            self.captions[key].setText(f"{title_text} —")
+            self.thumbs[key].set_texts(title_text, "—")
+            self.thumbs[key].set_highlight(key == "cover")
+            self._captions[key] = f"{title_text} —"
+
+    # ── 范围手柄拖动 ────────────────────────────────────────
+    def _on_grip_pressed(self, edge: str) -> None:
+        self._drag_edge = edge
+        self._drag_base = (self._start, self._start + self._duration)
+
+    def _on_grip_dragged(self, edge: str, total_dx: float) -> None:
+        if self._drag_base is None or self._duration <= 0:
+            return
+        base_start, base_end = self._drag_base
+        area_width = max(1.0, float(self.range_area.width()))
+        dt = total_dx / area_width * self._duration
+        if edge == "start":
+            new_start = max(0.0, min(base_end - 0.5, base_start + dt))
+            new_end = base_end
+        else:
+            new_start = base_start
+            new_end = max(base_start + 0.5, base_end + dt)
+        new_start = round(new_start, 2)
+        new_end = round(new_end, 2)
+        self.range_dragged.emit(edge, new_start, new_end)
+
+    def _on_grip_released(self, edge: str) -> None:
+        self._drag_edge = None
+        self._drag_base = None

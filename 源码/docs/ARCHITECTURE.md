@@ -58,13 +58,16 @@ flowchart LR
 
 ### livephoto/ui
 
-- main_window.py：四张编号卡片的主界面布局（01 导入 / 02 剪辑 / 03 附加输出 / 04 画质与格式）、多片段列表、封面推荐与跟随、壁纸机型/刷新率联动、输入校验和用户交互。
-- player.py：不依赖 QtMultimedia 的视频播放器——ffmpeg MJPEG 管道、全自绘时间轴与点击/拖动跳转、当前片段/整段视频切换、当前帧设为封面。
-- frame_preview.py：起点 / 封面 / 结束三帧缩略图——可取消的后台抽帧线程，自绘圆角卡片按预览条宽度自适应显示，缩略图可点击跳转。
+- main_window.py：macOS 风格无边框主窗口——`WindowShell` 负责透明外边距、圆角裁剪与边缘拖拽缩放（`startSystemResize`）；顶部 `AppHeader`（红黄绿交通灯、`BrandBadge`、「本机处理 · 不上传」隐私徽标，以及设置/日志/侧栏三个图标按钮）；导入页（`DropZone` 虚线拖放区 + `StepIconsRow` 三步图标）与编辑页（信息条、`VideoPlayer` 舞台、片段芯片与「仅片段 / 整段视频」切换、`TrimRuler` 时间尺、`FramePreviewStrip` 三帧胶片条、底部 `StepBar`）；右侧 312px 侧栏用 `SegmentedTabs` 分「基础设置 / 附加输出」两页（画质、画面比例、声音开关、输出格式、封面选择、时长剪辑、锁屏动态壁纸、长曝光、Mac「照片」选项、生成后预览），底部是状态/日志面板、取消与打开成品文件夹按钮及主按钮；并处理多片段、封面推荐与跟随、壁纸机型/刷新率联动、输入校验和用户交互。
+- widgets.py：自绘基础控件——`TrafficLights`、`BrandBadge`、`PrivacyPill`、`SoftSwitch`、`SoftCheckBox`、`PrimaryButton`（渐变主按钮）、`DropIllustration`、`StepIconsRow`、`StepBar`、`SegmentedTabs`、`SegmentChips`、`OptionCard`、`EmptyRangeBar` 等。
+- icons.py：统一的矢量线框图标绘制（`draw_icon` / `make_icon` / `make_pixmap`），界面图标全部由它生成，不依赖 emoji 或外部图片。
+- player.py：不依赖 QtMultimedia 的视频播放器——ffmpeg MJPEG 管道、圆角深色舞台 `VideoStage`、底部渐变控制条（播放按钮、时间、音量/全屏按钮与自绘 `TimelineSlider`）、点击/拖动跳转、当前片段/整段视频切换、当前帧设为封面。
+- trim_timeline.py：剪辑时间尺 `TrimRuler`——刻度、片段区间（浅紫）、起点到封面（深紫）、播放头与黄色「封面」徽标，重叠的刻度标签自动省略，点击/拖动跳转播放位置。
+- frame_preview.py：起点 / 封面 / 结束三帧胶片条 `FramePreviewStrip`——可取消的后台抽帧线程，紫色胶片框内三格缩略图，两端手柄可拖动改写片段区间，缩略图可点击跳转；转换完成后也复用来显示成品封面。
 - preview.py：转换完成后的成品确认弹窗（保存 / 放弃 / 重新生成）。
 - time_spinbox.py：在 `MM:SS.cc` 与内部浮点秒之间格式化和解析。
 - worker.py：探测与 `BatchConversionWorker` 多片段后台任务，避免阻塞界面。
-- theme.py：界面样式（浅色画布 + 白色卡片 + 深色渐变侧栏 + 靛蓝主色，含系统弹窗高对比规则；播放器子控件规则集中在文件末尾覆盖）。
+- theme.py：界面样式（#F5F5F7 窗口底 + #F1F1F4 侧栏 + 品牌紫 #8848F9 渐变主按钮，含系统弹窗高对比规则）。
 
 ### scripts
 
@@ -73,7 +76,7 @@ flowchart LR
 - av_metadata_probe.swift：用 AVFoundation 读回 MOV 的元数据键。
 - heic_property_probe.swift：用 ImageIO 读 HEIC 的属性与 MakerNote。
 - make_sample_video.py：生成无隐私的 H.264/AAC 测试视频。
-- capture_ui.py：生成 README 使用的初始界面截图。
+- capture_ui.py：生成 README 使用的界面截图（默认导入空态；`--state editor` / `--state extras` 截编辑态两页，`--dialog` 截系统弹窗）。
 - check_markdown_links.py：检查公开文档的相对链接。
 - check_repository.py：检查大文件和私有样本是否误入公开树。
 

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QScrollArea, QWidget
 from livephoto.core.models import OutputBundle, OutputFile, VideoInfo
 from livephoto.core.tools import Toolchain
 from livephoto.ui.main_window import MainWindow
-from livephoto.ui.theme import APP_STYLE
+from livephoto.ui.theme import APP_STYLE, PRIMARY
 from livephoto.ui.worker import ConversionWorker
 import livephoto.ui.worker as worker_module
 from scripts.capture_ui import load_capture_font
@@ -62,7 +62,15 @@ def test_main_window_contains_beginner_workflow_controls(app):
     assert window.progress_bar.value() == 0
     assert window.open_folder_button.isEnabled() is False
     assert window.log_edit.isReadOnly() is True
-    assert window.findChild(QWidget, "scrollContent") is not None
+    assert window.pages.currentWidget() is window.import_page
+    assert window.side_scroll.widgetResizable() is True
+    assert window.side_content.objectName() == "sideContent"
+    assert window.drop_area.choose_button.text() == "选择文件"
+    assert window.tabs.currentIndex() == 0
+    # 状态 / 日志面板、取消与打开成品文件夹按钮默认隐藏。
+    assert window.status_panel.isHidden() is True
+    assert window.cancel_button.isHidden() is True
+    assert window.open_folder_button.isHidden() is True
     window.close()
 
 
@@ -96,25 +104,36 @@ def test_video_info_updates_ranges_and_enables_conversion(app, tmp_path: Path):
 
 def test_landing_focuses_on_import_then_reveals_editor(app, tmp_path: Path):
     window = MainWindow()
-    assert window.trim_card.isHidden()
-    assert window.target_card.isHidden()
-    assert not window.welcome_strip.isHidden()
+    assert window.pages.currentWidget() is window.import_page
+    # 导入空态：画质 / 声音 / 封面编辑 / 时长编辑隐藏，侧栏显示占位说明。
+    assert window.editor_only_box.isHidden() is True
+    assert window.cover_editor_box.isHidden() is True
+    assert window.trim_editor_box.isHidden() is True
+    assert window.cover_empty_box.isHidden() is False
+    assert window.trim_empty_box.isHidden() is False
 
     source = tmp_path / "input.mp4"
     source.write_bytes(b"video")
     window.input_edit.setText(str(source))
     window.output_edit.setText(str(tmp_path / "out"))
     window.apply_video_info(VideoInfo(8.0, 1920, 1080, 29.97, True))
+    window._preview_timer.stop()
 
-    assert not window.trim_card.isHidden()
-    assert not window.target_card.isHidden()
-    assert window.welcome_strip.isHidden()
-    assert window.summary_input_label.text() == "input.mp4"
-    assert window.summary_targets_label.text() == "HEIC"
-    assert window.summary_segments_label.text() == "1 个片段 · 3.00 秒"
+    assert window.pages.currentWidget() is window.editor_page
+    assert window.step_bar.current() == 1
+    assert window.editor_only_box.isHidden() is False
+    assert window.cover_editor_box.isHidden() is False
+    assert window.trim_editor_box.isHidden() is False
+    assert window.cover_empty_box.isHidden() is True
+    assert window.trim_empty_box.isHidden() is True
+    assert window.info_file_label.text() == "input.mp4"
+    assert "00:08.00" in window.info_label.text()
+    assert "1920 × 1080" in window.info_label.text()
+    assert "29.97fps" in window.info_label.text()
+    assert "有声音" in window.info_label.text()
+    assert window.target_checks["heic"].isChecked() is True
     window.target_checks["jpeg"].setChecked(True)
-    window.target_checks["heic"].setChecked(False)
-    assert window.summary_targets_label.text() == "JPEG"
+    assert window.target_checks["heic"].isChecked() is False
     window.close()
 
 
@@ -133,13 +152,26 @@ def test_drop_area_click_and_target_tile_click_work(app, monkeypatch):
     assert calls == [True]
 
     window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    window._preview_timer.stop()
     app.processEvents()
-    tile = window.target_tiles["jpeg"]
-    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
-    assert tile.check.isChecked() is True
-    assert window.summary_targets_label.text() == "HEIC、JPEG"
-    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
-    assert tile.check.isChecked() is False
+    jpeg_row = window.target_tiles["jpeg"]
+    heic_row = window.target_tiles["heic"]
+    assert jpeg_row is window.jpeg_row
+    assert jpeg_row.check.isChecked() is False
+
+    # 点整行选中 JPEG，HEIC 自动取消（单选语义）。
+    QTest.mouseClick(jpeg_row, Qt.MouseButton.LeftButton, pos=QPoint(20, jpeg_row.height() // 2))
+    assert jpeg_row.check.isChecked() is True
+    assert jpeg_row.property("selected") is True
+    assert heic_row.check.isChecked() is False
+    assert heic_row.property("selected") is False
+
+    # 再点回 HEIC；点已选中的行不会取消选中。
+    QTest.mouseClick(heic_row, Qt.MouseButton.LeftButton, pos=QPoint(20, heic_row.height() // 2))
+    assert heic_row.check.isChecked() is True
+    assert window.target_checks["jpeg"].isChecked() is False
+    QTest.mouseClick(heic_row, Qt.MouseButton.LeftButton, pos=QPoint(20, heic_row.height() // 2))
+    assert window.target_checks["heic"].isChecked() is True
     window.close()
 
 
@@ -213,7 +245,8 @@ def test_player_cover_selection_and_restore_recommended(app, tmp_path: Path):
     # 默认封面在片段正中（推荐位置），此时「恢复推荐封面」不可点。
     assert window.cover_spin.value() == pytest.approx(1.5)
     assert window.recommended_cover_button.isEnabled() is False
-    assert "推荐封面" in window.cover_hint_label.text()
+    assert "正中" in window.cover_hint_label.text()
+    assert window.current_cover_button.isEnabled() is True
 
     # 播放器里把当前位置设为封面：封面时刻更新，并退出自定义图片模式。
     window._set_cover_from_position(2.0)
@@ -323,28 +356,34 @@ def test_message_box_labels_do_not_force_the_icon_column_wide():
     assert "min-width: 0px" in icon_label
 
 
-def test_segment_list_has_readable_normal_hover_and_selected_states():
-    list_rule = _style_rule("QListWidget#segmentList")
-    item_rule = _style_rule("QListWidget#segmentList::item")
-    hover_rule = _style_rule("QListWidget#segmentList::item:hover")
-    selected_rule = _style_rule("QListWidget#segmentList::item:selected")
+def test_segment_chips_define_readable_normal_hover_and_selected_states():
+    normal = _style_rule("QPushButton#segmentChip")
+    hover = _style_rule("QPushButton#segmentChip:hover")
+    checked = _style_rule("QPushButton#segmentChip:checked")
+    add_button = _style_rule("QPushButton#addSegmentButton")
 
-    for rule in (list_rule, item_rule, hover_rule, selected_rule):
+    for rule in (normal, hover, checked, add_button):
         assert "color:" in rule
-    assert "background:" in list_rule
-    assert "background:" in hover_rule
-    assert "background:" in selected_rule
+        assert "background:" in rule
+    assert "border:" in normal
+    assert PRIMARY in checked  # 选中的片段芯片用主色紫描边
+    assert "@" not in checked  # 占位符已渲染，没有被漏掉的模板变量
 
 
-def test_unchecked_checkbox_indicator_remains_visible_on_hover():
-    unchecked = _style_rule("QCheckBox::indicator:unchecked")
-    hover = _style_rule("QCheckBox::indicator:unchecked:hover")
+def test_soft_checkbox_is_custom_painted_with_room_for_text(app):
+    from PySide6.QtGui import QFontMetrics
 
-    assert "border:" in unchecked
-    assert "background:" in unchecked
-    assert "border:" in hover
-    assert "background:" in hover
-    assert "QCheckBox::indicator:checked" not in APP_STYLE
+    from livephoto.ui.widgets import SoftCheckBox, ui_font
+
+    # 复选框改为自绘 SoftCheckBox，不再依赖 QSS 的原生 indicator 规则。
+    assert "QCheckBox::indicator" not in APP_STYLE
+    box = SoftCheckBox("生成后自动导入 Mac「照片」")
+    metrics = QFontMetrics(ui_font(12.5, 500))
+    assert box.sizeHint().width() >= 26 + metrics.horizontalAdvance(box.text())
+    assert box.sizeHint().height() >= 22
+    box.setChecked(True)
+    assert box.isChecked() is True
+    assert not box.grab().isNull()
 
 
 def test_conversion_worker_emits_progress_and_completion(tmp_path: Path):
@@ -538,26 +577,28 @@ def test_preview_strip_tracks_times_aspect_and_slider_values(app, tmp_path: Path
     window._preview_timer.stop()
     strip = window.preview_strip
 
-    assert strip.captions["start"].text() == "起点 00:00.00"
+    assert strip.caption("start") == "起点 00:00.00"
     # 默认封面在片段正中（推荐位置），文案带「· 推荐」。
-    assert strip.captions["cover"].text() == "封面 00:01.50 · 推荐"
-    assert strip.captions["end"].text() == "结束 00:03.00"
+    assert strip.caption("cover") == "封面 00:01.50 · 推荐"
+    assert strip.caption("end") == "结束 00:03.00"
     thumb = strip.thumbs["start"]
     assert thumb.width() > thumb.height()
     assert thumb._pixmap.isNull() is True
+    assert strip.thumbs["cover"]._highlight is True
 
     window.start_spin.setValue(2.0)
-    assert strip.captions["start"].text() == "起点 00:02.00"
-    assert strip.captions["cover"].text() == "封面 00:03.50 · 推荐"
-    assert strip.captions["end"].text() == "结束 00:05.00"
+    assert strip.caption("start") == "起点 00:02.00"
+    assert strip.caption("cover") == "封面 00:03.50 · 推荐"
+    assert strip.caption("end") == "结束 00:05.00"
     assert window.player.current_position() == pytest.approx(2.0)
+    assert window.trim_ruler._segment == pytest.approx((2.0, 5.0))
 
     window.duration_spin.setValue(2.0)
-    assert strip.captions["end"].text() == "结束 00:04.00"
-    assert strip.captions["cover"].text() == "封面 00:03.00 · 推荐"
+    assert strip.caption("end") == "结束 00:04.00"
+    assert strip.caption("cover") == "封面 00:03.00 · 推荐"
 
     window.aspect_combo.setCurrentIndex(1)  # 竖屏 9:16
-    assert strip.captions["cover"].property("accent") is True
+    assert strip.thumbs["cover"]._highlight is True
     assert thumb.height() > thumb.width()
     window.close()
 
@@ -580,8 +621,10 @@ def test_preview_marks_custom_cover_image(app, tmp_path: Path):
     window._preview_timer.stop()
 
     strip = window.preview_strip
-    assert strip.captions["cover"].text() == "封面 · 自定义图片"
+    assert strip.caption("cover") == "封面 · 自定义图片"
     assert strip.thumbs["cover"]._pixmap.isNull() is False
+    assert window.cover_image_label.isHidden() is False
+    assert "cover.png" in window.cover_image_label.text()
     window.clear_cover_image()
     assert window._cover_image is None
     assert window.cover_image_clear.isEnabled() is False
@@ -600,30 +643,33 @@ def test_lock_screen_wallpaper_option_is_visible_card_and_fits_narrow_window(
     window.output_edit.setText(str(tmp_path / "out"))
     window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
     window._preview_timer.stop()
+    window.tabs.setCurrentIndex(1)  # 附加输出
     app.processEvents()
 
     tile = window.wallpaper_tile
-    assert tile.objectName() == "optionTile"
+    assert window.extras_page.isHidden() is False
+    assert window.basic_page.isHidden() is True
+    assert tile.objectName() == "optionCard"
     assert tile.isHidden() is False
     assert tile.check is window.wallpaper_check
     assert window.wallpaper_check.text() == "iPhone 锁屏动态壁纸"
     assert window.long_exposure_check.text() == "长曝光照片"
+    assert window.preview_check.text() == "生成后先预览封面"
 
-    # 窄窗口下左列不能被内容撑出横向裁切（原问题：壁纸选项被挤到窗口外）。
-    scroll = window.findChild(QScrollArea)
-    container = window.findChild(QWidget, "scrollContent")
-    assert container.width() <= scroll.viewport().width() + 1
-    for widget in (window.trim_card, tile, window.long_exposure_tile):
-        right = widget.mapTo(scroll.viewport(), QPoint(widget.width(), 0)).x()
-        assert right <= scroll.viewport().width() + 1
+    # 窄窗口下侧栏内容不能被撑出横向裁切。
+    viewport = window.side_scroll.viewport()
+    assert window.side_content.width() <= viewport.width() + 1
+    for widget in (tile, window.long_exposure_tile, window.mac_options, window.preview_tile):
+        right = widget.mapTo(viewport, QPoint(widget.width(), 0)).x()
+        assert right <= viewport.width() + 1
 
-    scroll.ensureWidgetVisible(tile)
-    app.processEvents()
-    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+    # 点卡片标题区域切换卡片开关（整卡可点）。
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=QPoint(24, 14))
     assert window.wallpaper_check.isChecked() is True
-    assert tile.property("selected") is True
-    QTest.mouseClick(tile, Qt.MouseButton.LeftButton)
+    assert window.wallpaper_options.isHidden() is False
+    QTest.mouseClick(tile, Qt.MouseButton.LeftButton, pos=QPoint(24, 14))
     assert window.wallpaper_check.isChecked() is False
+    assert window.wallpaper_options.isHidden() is True
     window.close()
 
 
@@ -679,25 +725,23 @@ def test_wallpaper_device_and_fps_selector_follows_phone_model(app, tmp_path: Pa
     window._preview_timer.stop()
 
     # 锁屏壁纸选项默认收起；勾选后才出现机型与刷新率选择。
-    assert window.extras_card.isHidden() is False
+    assert window.wallpaper_tile.isHidden() is False
     assert window.wallpaper_options.isHidden() is True
     assert window.wallpaper_device_combo.currentData() == "generic"
     assert window.wallpaper_fps_combo.currentData() == 60
     window.wallpaper_check.setChecked(True)
     assert window.wallpaper_options.isHidden() is False
     assert "1080 × 1920" in window.wallpaper_hint_label.text()
-    assert "60 fps" in window.wallpaper_hint_label.text()
-    assert "锁屏壁纸（通用 1080 × 1920" in window.summary_extras_label.text()
+    assert "60fps" in window.wallpaper_hint_label.text()
 
-    # 切到 120Hz 机型：分辨率与刷新率自动跟随，摘要同步更新。
+    # 切到 120Hz 机型：分辨率与刷新率自动跟随。
     index = window.wallpaper_device_combo.findData("iphone-16-pro")
     assert index >= 0
     window.wallpaper_device_combo.setCurrentIndex(index)
     assert window.wallpaper_fps_combo.currentData() == 120
     assert "1206 × 2622" in window.wallpaper_hint_label.text()
-    assert "120 fps" in window.wallpaper_hint_label.text()
+    assert "120fps" in window.wallpaper_hint_label.text()
     assert window.wallpaper_hint_label.property("warning") is False
-    assert "iPhone 16 Pro" in window.summary_extras_label.text()
 
     options = window._build_conversion_options()
     assert options[0].lock_screen_wallpaper is True
@@ -713,24 +757,35 @@ def test_wallpaper_device_and_fps_selector_follows_phone_model(app, tmp_path: Pa
     assert window.wallpaper_hint_label.property("warning") is True
     assert "不会更顺滑" in window.wallpaper_hint_label.text()
 
-    # 取消勾选后选项区收起，摘要回到「无」。
+    # 取消勾选后选项区收起。
     window.wallpaper_check.setChecked(False)
     assert window.wallpaper_options.isHidden() is True
-    assert window.summary_extras_label.text() == "无"
     window.close()
 
 
-def test_extras_card_visible_only_after_video_is_loaded(app):
+def test_extras_options_toggle_state_and_wallpaper_panel(app, tmp_path: Path):
     window = MainWindow()
-    assert window.extras_card.isHidden() is True
-    assert window.summary_extras_label.text() == "无"
+    assert window.wallpaper_options.isHidden() is True
+    assert window.long_exposure_check.isChecked() is False
+    assert window.preview_check.isChecked() is False
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
     window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
-    assert window.extras_card.isHidden() is False
+    window._preview_timer.stop()
+
     window.long_exposure_check.setChecked(True)
-    assert window.summary_extras_label.text() == "长曝光照片"
     window.wallpaper_check.setChecked(True)
-    assert "锁屏壁纸" in window.summary_extras_label.text()
-    assert "长曝光照片" in window.summary_extras_label.text()
+    assert window.wallpaper_options.isHidden() is False
+    assert window.wallpaper_tile.isHidden() is False
+    options = window._build_conversion_options()
+    assert options[0].long_exposure is True
+    assert options[0].lock_screen_wallpaper is True
+    assert options[0].defer_publish is False
+
+    window.preview_check.setChecked(True)
+    assert window._build_conversion_options()[0].defer_publish is True
     window.close()
 
 
@@ -863,11 +918,10 @@ def test_added_segment_seeks_player_to_its_own_start(app, tmp_path: Path):
     window.close()
 
 
-def test_timeline_click_jumps_and_selected_drop_area_becomes_compact(app, tmp_path: Path):
+def test_timeline_click_jumps_and_editor_shows_info_bar(app, tmp_path: Path):
     source = tmp_path / "input.mp4"
     source.write_bytes(b"video")
     window = MainWindow()
-    window.resize(1340, 900)
     window.show()
     window.input_edit.setText(str(source))
     window.output_edit.setText(str(tmp_path / "out"))
@@ -875,10 +929,11 @@ def test_timeline_click_jumps_and_selected_drop_area_becomes_compact(app, tmp_pa
     window._preview_timer.stop()
     app.processEvents()
 
-    # 选好视频后拖放区收成一条紧凑文件栏。
+    # 选好视频后切到编辑页；导入页拖放区保留已选标记（仍可拖入新视频替换）。
+    assert window.pages.currentWidget() is window.editor_page
     assert window.drop_area.property("hasFile") is True
-    assert window.drop_area.height() == 68
-    assert window.drop_area.text.text().startswith("已选择：")
+    assert "input.mp4" in window.drop_area.toolTip()
+    assert window.info_file_label.text() == "input.mp4"
 
     # 点击时间轴中点应把播放位置跳到 5 秒附近（自绘轨道 + 自定义点击映射）。
     timeline = window.player.timeline
@@ -891,15 +946,251 @@ def test_timeline_click_jumps_and_selected_drop_area_becomes_compact(app, tmp_pa
     window.close()
 
 
-def test_side_panel_middle_scrolls_instead_of_squashing_summary(app):
+def test_side_panel_scrolls_instead_of_squashing_content(app):
     window = MainWindow()
-    window.resize(1040, 700)
+    window.resize(1020, 660)
     window.show()
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    window._preview_timer.stop()
     app.processEvents()
     scroll = window.findChild(QScrollArea, "sideScroll")
-    assert scroll is not None
-    # 汇总标签有独立高度，不会在矮窗口里互相叠字。
-    assert window.summary_input_label.height() >= 15
-    assert window.summary_extras_label.height() >= 15
-    assert scroll.verticalScrollBar().maximum() >= 0
+    assert scroll is window.side_scroll
+    # 最小窗口下基础设置放不下时由滚动区承担，内容宽度不被横向撑开。
+    assert window.side_content.width() <= scroll.viewport().width() + 1
+    assert scroll.verticalScrollBar().maximum() > 0
+    # 控件保持自身高度，不会在矮窗口里被压扁叠字。
+    assert window.cover_hint_label.height() >= 12
+    assert window.cover_spin.height() >= 18
+    assert window.convert_button.height() >= 44
+    # 切到附加输出：预览开关卡片同样保持高度并可滚动到。
+    window.tabs.setCurrentIndex(1)
+    app.processEvents()
+    assert window.extras_page.isHidden() is False
+    assert window.preview_tile.height() >= 40
     window.close()
+
+
+# ── 设计稿重做后的新控件（2026-12-27）────────────────────────────
+
+
+def test_header_buttons_toggle_sidebar_and_log_panel(app):
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+
+    # 右上角「侧栏」按钮：显示 / 隐藏设置栏。
+    assert window.header.sidebar_button.isChecked() is True
+    assert window.sidebar.isHidden() is False
+    window.header.sidebar_button.click()
+    assert window.sidebar.isHidden() is True
+    window.header.sidebar_button.click()
+    assert window.sidebar.isHidden() is False
+
+    # 状态 / 日志面板默认隐藏；顶部日志按钮可手动展开与收起。
+    assert window.status_panel.isHidden() is True
+    window.header.log_button.click()
+    assert window.status_panel.isHidden() is False
+    window.header.log_button.click()
+    assert window.status_panel.isHidden() is True
+
+    # 「基础设置」图标：无论停在哪个分段页，都回到基础设置。
+    window.tabs.setCurrentIndex(1)
+    assert window.basic_page.isHidden() is True
+    window.header.settings_button.click()
+    assert window.tabs.currentIndex() == 0
+    assert window.basic_page.isHidden() is False
+    assert window.extras_page.isHidden() is True
+    window.close()
+
+
+def test_segmented_tabs_switch_sidebar_pages(app):
+    window = MainWindow()
+    emitted = []
+    window.tabs.currentChanged.connect(emitted.append)
+    window.tabs.setCurrentIndex(1)
+    assert emitted == [1]
+    assert window.basic_page.isHidden() is True
+    assert window.extras_page.isHidden() is False
+    window.tabs.setCurrentIndex(0)
+    assert emitted == [1, 0]
+    assert window.basic_page.isHidden() is False
+    assert window.extras_page.isHidden() is True
+    # 重复设置同一个分段不会重复发信号。
+    window.tabs.setCurrentIndex(0)
+    assert emitted == [1, 0]
+    window.close()
+
+
+def test_status_panel_and_cancel_button_follow_busy_state(app):
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+    assert window.status_panel.isHidden() is True
+    assert window.cancel_button.isHidden() is True
+    assert window.secondary_row.isHidden() is True
+
+    window.set_busy(True)
+    app.processEvents()
+    assert window.status_panel.isHidden() is False
+    assert window.header.log_button.isChecked() is True
+    assert window.cancel_button.isHidden() is False
+    assert window.cancel_button.isEnabled() is True
+    assert window.secondary_row.isHidden() is False
+
+    window.set_busy(False)
+    app.processEvents()
+    assert window.cancel_button.isHidden() is True
+    assert window.cancel_button.isEnabled() is False
+    # 打开成品文件夹按钮在转换完成前保持隐藏。
+    assert window.open_folder_button.isHidden() is True
+    assert window.secondary_row.isHidden() is True
+    window.close()
+
+
+def test_completed_conversion_shows_open_folder_button(app, monkeypatch, tmp_path: Path):
+    bundle = _batch_bundle(tmp_path, "clip")
+    messages = []
+    monkeypatch.setattr(
+        "livephoto.ui.main_window.QMessageBox.information",
+        lambda *_args, **_kwargs: messages.append("shown"),
+    )
+    window = MainWindow()
+    window.show()
+    window.output_edit.setText(str(tmp_path))
+    window.import_photos_check.setChecked(False)
+    window._on_completed((bundle,))
+    app.processEvents()
+
+    assert messages == ["shown"]
+    assert window.status_label.text() == "转换完成"
+    assert window.open_folder_button.isHidden() is False
+    assert window.open_folder_button.isEnabled() is True
+    assert window.secondary_row.isHidden() is False
+    assert window.cancel_button.isHidden() is True
+    assert "已保存到" in window.log_edit.toPlainText()
+    window.close()
+
+
+def test_drop_zone_accepts_local_file_drop(app, tmp_path: Path):
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+
+    window = MainWindow()
+    dropped = []
+    window.drop_area.file_dropped.connect(dropped.append)
+    source = tmp_path / "demo.mov"
+    source.write_bytes(b"video")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(source))])
+
+    enter = QDragEnterEvent(
+        QPoint(20, 20),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    window.drop_area.dragEnterEvent(enter)
+    assert enter.isAccepted() is True
+
+    drop = QDropEvent(
+        QPoint(20, 20),
+        Qt.DropAction.CopyAction,
+        mime,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    window.drop_area.dropEvent(drop)
+    assert dropped == [str(source)]
+
+    # 读取中禁止继续点击与拖入，按钮置灰。
+    window.drop_area.set_loading(True)
+    assert window.drop_area.choose_button.isEnabled() is False
+    assert window.drop_area.subtitle_label.text() == "正在读取视频信息…"
+    window.drop_area.set_loading(False)
+    assert window.drop_area.choose_button.isEnabled() is True
+    assert window.drop_area.subtitle_label.text() == "支持 MP4 / MOV / MKV / AVI"
+    window.close()
+
+
+def test_probe_failure_returns_to_landing_with_drop_error(app):
+    window = MainWindow()
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    window._preview_timer.stop()
+    assert window.pages.currentWidget() is window.editor_page
+
+    window._probe_failed("不支持的编码")
+    assert window.pages.currentWidget() is window.import_page
+    assert window.drop_area.error_label.isHidden() is False
+    assert "不支持的编码" in window.drop_area.error_label.text()
+    assert window.status_panel.isHidden() is False
+    assert window.status_label.text() == "视频分析失败"
+    assert window.convert_button.isEnabled() is False
+    assert window.cover_empty_box.isHidden() is False
+    # 重新选中的合法视频会清掉错误提示。
+    window.drop_area.set_error(None)
+    assert window.drop_area.error_label.isHidden() is True
+    window.close()
+
+
+def test_trim_ruler_and_strip_handles_edit_segment(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(10.0, 1280, 720, 30.0, False))
+    window._preview_timer.stop()
+
+    # 胶片条左端手柄：改片段开始，时长保持 3 秒、最大不越过片段结尾 1 秒。
+    window.preview_strip.range_dragged.emit("start", 2.0, 3.0)
+    assert window.start_spin.value() == pytest.approx(2.0)
+    assert window.duration_spin.value() == pytest.approx(3.0)
+    window.preview_strip.range_dragged.emit("start", 9.5, 3.0)
+    assert window.start_spin.value() == pytest.approx(2.0)
+
+    # 右端手柄：改片段时长（最短 1 秒、最长 10 秒，且不超过视频总长）。
+    window.preview_strip.range_dragged.emit("end", 2.0, 4.5)
+    assert window.duration_spin.value() == pytest.approx(2.5)
+    window.preview_strip.range_dragged.emit("end", 2.0, 40.0)
+    assert window.start_spin.value() + window.duration_spin.value() == pytest.approx(10.0)
+
+    # 时间尺与胶片条随片段同步。
+    assert window.trim_ruler._segment == pytest.approx((2.0, 10.0))
+    assert window.trim_ruler._cover == pytest.approx(window.cover_spin.value())
+    assert window.preview_strip.caption("start") == "起点 00:02.00"
+
+    # 点时间尺跳转播放位置。
+    window.trim_ruler.seek_requested.emit(4.0)
+    assert window.player.current_position() == pytest.approx(4.0, abs=0.02)
+    window.close()
+
+
+def test_sound_switch_mutes_player_icon_and_conversion(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(8.0, 1920, 1080, 30.0, True))
+    window._preview_timer.stop()
+
+    assert window.sound_switch.isChecked() is True
+    assert window._build_conversion_options()[0].mute is False
+    window.sound_switch.setChecked(False)
+    assert window._build_conversion_options()[0].mute is True
+    assert window.player.stage._muted is True
+    # 播放器音量图标的点击等价于切换声音开关。
+    window.player.stage.volume_clicked.emit()
+    assert window.sound_switch.isChecked() is True
+    assert window.player.stage._muted is False
+    window.close()
+
+
+def test_paico_react_project_untouched_and_design_assets_present():
+    """设计稿与 paico 生成稿只作参考，不应被复制进源码仓库。"""
+    root = Path(__file__).resolve().parents[1]
+    assert not (root / "react").exists()
+    assert (root / "livephoto" / "ui" / "icons.py").is_file()
+    assert (root / "livephoto" / "ui" / "widgets.py").is_file()
+    assert (root / "livephoto" / "ui" / "trim_timeline.py").is_file()

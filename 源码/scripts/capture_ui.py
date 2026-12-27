@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 if __package__ in {None, ""}:
@@ -16,9 +17,11 @@ from livephoto.qt_compat import prepare_qt_runtime
 
 prepare_qt_runtime()
 
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+from PySide6.QtCore import QBuffer, QIODevice, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QLinearGradient, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from livephoto.core.models import VideoInfo
 from livephoto.ui.main_window import MainWindow
 
 
@@ -59,6 +62,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="截取强制深色系统调色板下的完成弹窗",
     )
+    parser.add_argument(
+        "--state",
+        choices=("landing", "editor", "extras"),
+        default="landing",
+        help="界面状态：landing 导入空态（默认）、editor 编辑态（基础设置）、extras 编辑态（附加输出）",
+    )
     return parser
 
 
@@ -73,6 +82,60 @@ def _apply_dark_palette(app: QApplication) -> None:
     app.setPalette(palette)
 
 
+def _gradient_frame(width: int, height: int, top: str, bottom: str) -> QPixmap:
+    """无隐私的占位画面：顶部到底部的双色渐变（截图里代替真实视频帧）。"""
+    pixmap = QPixmap(width, height)
+    painter = QPainter(pixmap)
+    gradient = QLinearGradient(0, 0, 0, height)
+    gradient.setColorAt(0.0, QColor(top))
+    gradient.setColorAt(1.0, QColor(bottom))
+    painter.fillRect(0, 0, width, height, gradient)
+    painter.end()
+    return pixmap
+
+
+def _png_bytes(pixmap: QPixmap) -> bytes:
+    buffer = QBuffer()
+    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    pixmap.save(buffer, "PNG")
+    return bytes(buffer.data())
+
+
+def _prepare_editor_state(window: MainWindow, app: QApplication, state: str) -> None:
+    """把窗口摆到「已导入视频」的编辑态：用占位视频名与渐变帧，避免任何真实路径。"""
+    scratch = tempfile.TemporaryDirectory(prefix="livephoto-capture-")
+    window._capture_scratch = scratch  # 关闭窗口前不让临时目录被回收
+    source = Path(scratch.name) / "clip_01.mov"
+    source.write_bytes(b"placeholder")
+    window.input_edit.setText(str(source))
+    window.output_edit.setText("~/Movies/LivePhotos")
+    window.output_edit.setCursorPosition(0)
+    window.output_edit.setToolTip("~/Movies/LivePhotos")
+    window.drop_area.set_selected(source)
+    window.drop_area.set_loading(False)
+    window.apply_video_info(VideoInfo(5.04, 1280, 720, 24.0, True))
+    window._preview_timer.stop()
+    window.log_edit.clear()
+    window.log_edit.append("✓ 视频信息读取完成")
+    window.status_label.setText("视频已就绪")
+
+    window.preview_strip.set_frames(
+        {
+            "start": _png_bytes(_gradient_frame(168, 96, "#2C3557", "#7A5AF8")),
+            "cover": _png_bytes(_gradient_frame(168, 96, "#5B3E9E", "#F0A35E")),
+            "end": _png_bytes(_gradient_frame(168, 96, "#1D1D2E", "#3C7DD9")),
+        }
+    )
+    window.player.stage.set_pixmap(
+        _gradient_frame(720, 405, "#232842", "#6E4BD1")
+    )
+    window.player._sync_time_label()
+    if state == "extras":
+        window.tabs.setCurrentIndex(1)
+        window.wallpaper_check.setChecked(True)
+    app.processEvents()
+
+
 def main() -> None:
     args = build_parser().parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -83,6 +146,8 @@ def main() -> None:
     window = MainWindow()
     window.show()
     app.processEvents()
+    if not args.dialog and args.state != "landing":
+        _prepare_editor_state(window, app, args.state)
     target = window
     dialog = None
     if args.dialog:

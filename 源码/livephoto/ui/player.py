@@ -20,7 +20,6 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import (
-    QBrush,
     QColor,
     QFont,
     QImage,
@@ -29,7 +28,6 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
-    QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -51,6 +49,7 @@ from .frame_preview import (
     frame_fit_size,
     stop_worker_thread,
 )
+from .icons import draw_icon, make_icon
 from .time_spinbox import format_time
 
 # 播放帧率：预览够顺滑，解码压力也小。
@@ -238,11 +237,11 @@ class PlaybackSession(QThread):
 
 
 class TimelineSlider(QSlider):
-    """播放进度条：额外画出片段范围带与封面标记。"""
+    """舞台内嵌播放进度条：浅色轨道 + 白色进度 + 黄色封面刻度。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(Qt.Orientation.Horizontal, parent)
-        self.setFixedHeight(30)
+        self.setFixedHeight(24)
         self.setObjectName("timelineSlider")
         self._segment = (0.0, 0.0)
         self._cover = 0.0
@@ -263,8 +262,8 @@ class TimelineSlider(QSlider):
         return (start, end, self._cover, self._total)
 
     def _value_from_x(self, x: float) -> int:
-        left = 10.0
-        right = max(left + 1.0, self.width() - 10.0)
+        left = 8.0
+        right = max(left + 1.0, self.width() - 8.0)
         ratio = max(0.0, min(1.0, (x - left) / (right - left)))
         return round(ratio * self.maximum())
 
@@ -290,21 +289,15 @@ class TimelineSlider(QSlider):
             return
         super().mouseReleaseEvent(event)
 
-    def _x_of(self, seconds: float) -> float:
-        margin = 9.0
-        usable = max(1.0, self.width() - 2 * margin)
-        ratio = 0.0 if self._total <= 0 else max(0.0, min(1.0, seconds / self._total))
-        return margin + usable * ratio
-
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
-        # 全自绘：不依赖平台样式/QSS，深浅背景下都保持同一条纤细的深色轨道。
+        # 全自绘：不依赖平台样式/QSS，深色舞台上保持纤细的浅色轨道。
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         width = float(self.width())
         height = float(self.height())
         center_y = height / 2.0
-        left = 10.0
-        right = max(left + 1.0, width - 10.0)
+        left = 8.0
+        right = max(left + 1.0, width - 8.0)
         span = right - left
 
         def x_of(seconds: float) -> float:
@@ -312,81 +305,130 @@ class TimelineSlider(QSlider):
             return left + span * ratio
 
         enabled = self.isEnabled() and self._total > 0
+        track_alpha = 68 if enabled else 32
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#233B5F") if enabled else QColor("#1A2B48"))
-        painter.drawRoundedRect(QRectF(left, center_y - 3.0, span, 6.0), 3.0, 3.0)
+        painter.setBrush(QColor(255, 255, 255, track_alpha))
+        painter.drawRoundedRect(QRectF(left, center_y - 2.5, span, 5.0), 2.5, 2.5)
 
         start, end = self._segment
         if self._total > 0 and end - start > 0.001:
             band_left = x_of(start)
             band_right = max(band_left + 4.0, x_of(end))
-            painter.setBrush(QColor(124, 137, 255, 88 if enabled else 46))
+            painter.setBrush(QColor(245, 200, 75, 60 if enabled else 30))
             painter.drawRoundedRect(
-                QRectF(band_left, center_y - 5.0, band_right - band_left, 10.0),
-                5.0,
-                5.0,
+                QRectF(band_left, center_y - 4.0, band_right - band_left, 8.0),
+                4.0,
+                4.0,
             )
 
         if self._total > 0:
             progress_x = x_of(max(0.0, min(self._total, self.value() / 1000.0)))
             if progress_x - left > 0.5:
-                gradient = QLinearGradient(left, 0.0, right, 0.0)
-                if enabled:
-                    gradient.setColorAt(0.0, QColor("#5B6CFF"))
-                    gradient.setColorAt(1.0, QColor("#9B6BFF"))
-                else:
-                    gradient.setColorAt(0.0, QColor("#3A527A"))
-                    gradient.setColorAt(1.0, QColor("#486390"))
-                painter.setBrush(QBrush(gradient))
+                painter.setBrush(
+                    QColor(255, 255, 255, 242) if enabled else QColor(255, 255, 255, 120)
+                )
                 painter.drawRoundedRect(
-                    QRectF(left, center_y - 3.0, progress_x - left, 6.0),
-                    3.0,
-                    3.0,
+                    QRectF(left, center_y - 2.5, progress_x - left, 5.0),
+                    2.5,
+                    2.5,
                 )
 
             cover_x = x_of(self._cover)
-            stem = QPen(QColor("#FFD27A") if enabled else QColor("#7F7A6A"))
-            stem.setWidthF(2.2)
-            painter.setPen(stem)
-            painter.drawLine(QPointF(cover_x, 3.5), QPointF(cover_x, height - 3.5))
-            painter.setPen(QPen(QColor("#0D1830"), 1.4))
-            painter.setBrush(QColor("#FFD27A") if enabled else QColor("#7F7A6A"))
-            painter.drawEllipse(QPointF(cover_x, 6.0), 4.2, 4.2)
-
-            painter.setPen(
-                QPen(QColor("#9AA4FF") if enabled else QColor("#5E7192"), 2.4)
+            cover_pen = QPen(
+                QColor("#F5C84B") if enabled else QColor(245, 200, 75, 110), 2.2
             )
-            painter.setBrush(QColor("#FFFFFF") if enabled else QColor("#4C6085"))
-            painter.drawEllipse(QPointF(progress_x, center_y), 7.0, 7.0)
+            cover_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(cover_pen)
+            painter.drawLine(QPointF(cover_x, center_y - 6.0), QPointF(cover_x, center_y + 6.0))
+
+            if enabled:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(0, 0, 0, 70))
+                painter.drawEllipse(QPointF(progress_x, center_y + 1.0), 7.0, 7.0)
+                painter.setBrush(QColor("#FFFFFF"))
+                painter.drawEllipse(QPointF(progress_x, center_y), 6.5, 6.5)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 120))
+                painter.drawEllipse(QPointF(progress_x, center_y), 5.5, 5.5)
         painter.end()
 
 
 class VideoStage(QWidget):
-    """深色舞台：居中画出当前帧，占位时显示引导文案。"""
+    """圆角深色舞台：画面按比例居中（黑边补齐），底部叠加播放控件。"""
+
+    volume_clicked = Signal()
+    expand_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("videoStage")
-        self.setMinimumHeight(256)
+        self.setMinimumHeight(220)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._pixmap = QPixmap()
         self._has_source = False
         self._playing = False
+        self._muted = False
 
+        self.timeline = TimelineSlider(self)
+        self.timeline.setRange(0, 1000)
+        self.timeline.setValue(0)
+        self.timeline.setToolTip("拖动选择播放位置；黄色刻度是当前封面时刻")
+
+        self.play_button = QPushButton(self)
+        self.play_button.setObjectName("stagePlayButton")
+        self.play_button.setFixedSize(30, 30)
+        self.play_button.setIconSize(QSize(17, 17))
+        self.play_button.setToolTip("播放 / 暂停")
+        self.play_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.play_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self.time_label = QLabel("00:00.00 / 00:00.00", self)
+        self.time_label.setObjectName("stageTime")
+        self.time_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._set_controls_visible(False)
+
+    # ── 状态 ────────────────────────────────────────────────
     def set_pixmap(self, pixmap: QPixmap | None) -> None:
         self._pixmap = pixmap if pixmap is not None else QPixmap()
         self.update()
 
     def set_has_source(self, has_source: bool) -> None:
         self._has_source = has_source
+        self._set_controls_visible(has_source)
         self.update()
 
     def set_playing(self, playing: bool) -> None:
         self._playing = playing
         self.update()
 
+    def set_muted(self, muted: bool) -> None:
+        if muted != self._muted:
+            self._muted = muted
+            self.update()
+
+    def _set_controls_visible(self, visible: bool) -> None:
+        for widget in (self.timeline, self.play_button, self.time_label):
+            widget.setVisible(visible)
+
+    # ── 几何 ────────────────────────────────────────────────
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        width = self.width()
+        height = self.height()
+        margin = 16
+        self.timeline.setGeometry(margin, height - 66, max(40, width - 2 * margin), 24)
+        self.play_button.move(margin - 2, height - 42)
+        self.time_label.setGeometry(margin + 38, height - 42, max(80, width - 2 * margin - 110), 30)
+        super().resizeEvent(event)
+
+    def _volume_rect(self) -> QRectF:
+        return QRectF(self.width() - 72.0, self.height() - 38.0, 28.0, 28.0)
+
+    def _expand_rect(self) -> QRectF:
+        return QRectF(self.width() - 40.0, self.height() - 38.0, 28.0, 28.0)
+
     def _video_rect(self) -> QRectF:
-        rect = QRectF(self.rect()).adjusted(6.0, 4.0, -6.0, -4.0)
+        rect = QRectF(self.rect())
         if self._pixmap.isNull() or self._pixmap.width() <= 0:
             return rect
         ratio = self._pixmap.width() / self._pixmap.height()
@@ -403,30 +445,38 @@ class VideoStage(QWidget):
             height,
         )
 
+    # ── 交互 ────────────────────────────────────────────────
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        if event.button() == Qt.MouseButton.LeftButton and self._has_source:
+            position = event.position()
+            if self._volume_rect().contains(position):
+                self.volume_clicked.emit()
+                return
+            if self._expand_rect().contains(position):
+                self.expand_clicked.emit()
+                return
+        super().mouseReleaseEvent(event)
+
+    # ── 绘制 ────────────────────────────────────────────────
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        rect = QRectF(self.rect())
+        outer = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(outer, 14.0, 14.0)
+
         if self._pixmap.isNull():
-            shell = rect.adjusted(2.0, 2.0, -2.0, -2.0)
-            path = QPainterPath()
-            path.addRoundedRect(shell, 18.0, 18.0)
-            fill = QLinearGradient(shell.topLeft(), shell.bottomRight())
-            fill.setColorAt(0.0, QColor("#111C33"))
-            fill.setColorAt(1.0, QColor("#0B1427"))
-            painter.fillPath(path, fill)
-            pen = QPen(QColor(255, 255, 255, 22))
-            pen.setWidthF(1.0)
-            painter.setPen(pen)
+            painter.fillPath(path, QColor("#0E0E12"))
+            border = QPen(QColor(255, 255, 255, 22))
+            border.setWidthF(1.0)
+            painter.setPen(border)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(path)
-            center_x = rect.center().x()
-            center_y = rect.center().y() - 14.0
-            ring_pen = QPen(QColor("#4C6090"))
-            ring_pen.setWidthF(2.0)
-            painter.setPen(ring_pen)
-            painter.setBrush(QColor(255, 255, 255, 10))
+            center_x = outer.center().x()
+            center_y = outer.center().y() - 12.0
+            painter.setPen(QPen(QColor(255, 255, 255, 46), 2.0))
+            painter.setBrush(QColor(255, 255, 255, 12))
             painter.drawEllipse(QPointF(center_x, center_y), 27.0, 27.0)
             triangle = QPainterPath()
             triangle.moveTo(center_x - 7.0, center_y - 10.0)
@@ -434,80 +484,93 @@ class VideoStage(QWidget):
             triangle.lineTo(center_x - 7.0, center_y + 10.0)
             triangle.closeSubpath()
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#B8C7E4"))
+            painter.setBrush(QColor(255, 255, 255, 150))
             painter.drawPath(triangle)
             title_font = QFont(painter.font())
-            title_font.setPointSize(13)
+            title_font.setPixelSize(14)
             title_font.setWeight(QFont.Weight.DemiBold)
             painter.setFont(title_font)
-            painter.setPen(QColor("#9FB2D2"))
+            painter.setPen(QColor(255, 255, 255, 140))
             painter.drawText(
-                QRectF(rect.left(), center_y + 38.0, rect.width(), 24.0),
+                QRectF(outer.left(), center_y + 38.0, outer.width(), 24.0),
                 Qt.AlignmentFlag.AlignCenter,
-                "选择视频后，可以在这里播放预览",
+                "导入视频后在这里播放预览",
             )
             hint_font = QFont(painter.font())
-            hint_font.setPointSize(11)
+            hint_font.setPixelSize(12)
             hint_font.setWeight(QFont.Weight.Normal)
             painter.setFont(hint_font)
-            painter.setPen(QColor("#63799B"))
+            painter.setPen(QColor(255, 255, 255, 80))
             painter.drawText(
-                QRectF(rect.left(), center_y + 62.0, rect.width(), 22.0),
+                QRectF(outer.left(), center_y + 62.0, outer.width(), 22.0),
                 Qt.AlignmentFlag.AlignCenter,
                 "支持整段视频或当前片段循环播放 · 预览为静音",
             )
             painter.end()
             return
 
+        painter.fillPath(path, QColor("#050507"))
         target = self._video_rect()
-        clip = QPainterPath()
-        clip.addRoundedRect(target, 14.0, 14.0)
         painter.save()
-        painter.setClipPath(clip)
+        painter.setClipPath(path)
+        scaled = self._pixmap.scaled(
+            target.size().toSize(),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
         painter.drawPixmap(
-            target.toRect(),
-            self._pixmap.scaled(
-                target.size().toSize(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            ),
+            int(target.center().x() - scaled.width() / 2),
+            int(target.center().y() - scaled.height() / 2),
+            scaled,
+        )
+        # 底部渐变，保证叠加控件可读
+        gradient = QLinearGradient(0.0, outer.height() - 112.0, 0.0, outer.height())
+        gradient.setColorAt(0.0, QColor(0, 0, 0, 0))
+        gradient.setColorAt(1.0, QColor(0, 0, 0, 168))
+        painter.fillRect(
+            QRectF(0.0, outer.height() - 112.0, outer.width(), 112.0), gradient
         )
         painter.restore()
-        border = QPen(QColor(255, 255, 255, 26))
+
+        border = QPen(QColor(255, 255, 255, 30))
         border.setWidthF(1.0)
         painter.setPen(border)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(clip)
-        # 右上角「静音预览」小标签
-        chip = QRectF(target.right() - 82.0, target.top() + 12.0, 70.0, 24.0)
-        if chip.left() > target.left() + 8.0:
-            chip_path = QPainterPath()
-            chip_path.addRoundedRect(chip, 12.0, 12.0)
-            painter.fillPath(chip_path, QColor(10, 18, 34, 150))
-            chip_font = QFont(painter.font())
-            chip_font.setPointSize(10)
-            chip_font.setWeight(QFont.Weight.DemiBold)
-            painter.setFont(chip_font)
-            painter.setPen(QColor("#DCE7F8"))
-            painter.drawText(
-                chip, Qt.AlignmentFlag.AlignCenter, "静音预览"
-            )
+        painter.drawPath(path)
+
+        content_color = QColor(255, 255, 255, 232 if self.isEnabled() else 120)
+        draw_icon(
+            painter,
+            "speaker_off" if self._muted else "volume",
+            self._volume_rect().adjusted(5, 5, -5, -5),
+            content_color,
+            1.7,
+        )
+        draw_icon(
+            painter,
+            "expand",
+            self._expand_rect().adjusted(5, 5, -5, -5),
+            content_color,
+            1.7,
+        )
         painter.end()
 
 
 class VideoPlayer(QFrame):
-    """带进度条、播放范围切换和「设为封面」的播放器面板。"""
+    """视频预览面板：圆角舞台 + 叠加进度条与播放按钮。"""
 
     positionChanged = Signal(float)
     playStateChanged = Signal(bool)
     scopeChanged = Signal(str)
     coverRequested = Signal(float)
+    volumeToggleRequested = Signal()
+    expandRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("playerPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, False)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._toolchain: Toolchain | None = None
         self._source: Path | None = None
@@ -545,36 +608,17 @@ class VideoPlayer(QFrame):
     # ── 界面 ────────────────────────────────────────────────
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(18, 16, 18, 16)
-        outer.setSpacing(8)
-        self.stage = VideoStage()
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.stage = VideoStage(self)
         outer.addWidget(self.stage)
 
-        self.timeline = TimelineSlider()
-        self.timeline.setRange(0, 1000)
-        self.timeline.setValue(0)
-        self.timeline.setToolTip("拖动选择播放位置；金色标记是当前封面时刻")
-        outer.addWidget(self.timeline)
+        self.timeline = self.stage.timeline
+        self.play_button = self.stage.play_button
+        self.time_label = self.stage.time_label
 
-        controls = QHBoxLayout()
-        controls.setContentsMargins(2, 0, 2, 0)
-        controls.setSpacing(10)
-        self.play_button = QPushButton("▶")
-        self.play_button.setObjectName("playButton")
-        self.play_button.setFixedSize(40, 40)
-        self.play_button.setToolTip("播放 / 暂停")
-        self.time_label = QLabel("00:00.00 / 00:00.00")
-        self.time_label.setObjectName("playerTime")
-        controls.addWidget(self.play_button)
-        controls.addWidget(self.time_label)
-        controls.addStretch(1)
-
-        scope_group = QFrame()
-        scope_group.setObjectName("scopeGroup")
-        scope_layout = QHBoxLayout(scope_group)
-        scope_layout.setContentsMargins(3, 3, 3, 3)
-        scope_layout.setSpacing(3)
-        self.scope_segment_button = QPushButton("当前片段")
+        # 播放范围切换：由主窗口放到片段栏右侧，这里只负责创建与状态
+        self.scope_segment_button = QPushButton("仅片段")
         self.scope_full_button = QPushButton("整段视频")
         self.scope_buttons = QButtonGroup(self)
         self.scope_buttons.setExclusive(True)
@@ -588,23 +632,14 @@ class VideoPlayer(QFrame):
             button.setCheckable(True)
             button.setToolTip(tip)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.scope_buttons.addButton(button, index)
-            scope_layout.addWidget(button)
         self.scope_segment_button.setChecked(True)
-        controls.addWidget(scope_group)
-
-        self.cover_button = QPushButton("设为封面")
-        self.cover_button.setObjectName("coverButton")
-        self.cover_button.setToolTip(
-            "把当前显示的这帧设为封面：暂停或拖动进度条到想要的画面后点击"
-        )
-        self.cover_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        controls.addWidget(self.cover_button)
-        outer.addLayout(controls)
 
     def _connect_signals(self) -> None:
         self.play_button.clicked.connect(self.toggle_play)
-        self.cover_button.clicked.connect(self._on_cover_clicked)
+        self.stage.volume_clicked.connect(self.volumeToggleRequested)
+        self.stage.expand_clicked.connect(self.expandRequested)
         self.scope_segment_button.toggled.connect(
             lambda checked: self._on_scope_toggled("segment", checked)
         )
@@ -614,33 +649,6 @@ class VideoPlayer(QFrame):
         self.timeline.sliderPressed.connect(self._on_slider_pressed)
         self.timeline.sliderReleased.connect(self._on_slider_released)
         self.timeline.valueChanged.connect(self._on_slider_value_changed)
-
-    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt 命名
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect())
-        path = QPainterPath()
-        path.addRoundedRect(rect, 24.0, 24.0)
-        base = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        base.setColorAt(0.0, QColor("#12213D"))
-        base.setColorAt(0.5, QColor("#0D1932"))
-        base.setColorAt(1.0, QColor("#0A142A"))
-        painter.fillPath(path, base)
-        painter.save()
-        painter.setClipPath(path)
-        glow = QRadialGradient(
-            QPointF(rect.width() * 0.86, rect.height() * 0.02), rect.width() * 0.75
-        )
-        glow.setColorAt(0.0, QColor(102, 118, 255, 72))
-        glow.setColorAt(1.0, QColor(102, 118, 255, 0))
-        painter.fillRect(rect, glow)
-        painter.restore()
-        pen = QPen(QColor(255, 255, 255, 24))
-        pen.setWidthF(1.0)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawPath(path)
-        painter.end()
 
     # ── 对外接口 ────────────────────────────────────────────
     @property
@@ -653,6 +661,9 @@ class VideoPlayer(QFrame):
 
     def current_position(self) -> float:
         return self._position
+
+    def set_muted_icon(self, muted: bool) -> None:
+        self.stage.set_muted(muted)
 
     def set_source(
         self,
@@ -953,14 +964,15 @@ class VideoPlayer(QFrame):
         for widget in (
             self.play_button,
             self.timeline,
-            self.cover_button,
             self.scope_segment_button,
             self.scope_full_button,
         ):
             widget.setEnabled(has_source)
 
     def _update_play_button(self) -> None:
-        self.play_button.setText("❚❚" if self._playing else "▶")
+        self.play_button.setIcon(
+            make_icon("pause" if self._playing else "play", "#FFFFFF", 17, disabled_color="#FFFFFF")
+        )
         self.play_button.setToolTip("暂停" if self._playing else "播放")
 
     def capture_cover_now(self) -> None:
@@ -970,9 +982,6 @@ class VideoPlayer(QFrame):
         if self._playing:
             self.pause()
         self.coverRequested.emit(self._position)
-
-    def _on_cover_clicked(self) -> None:
-        self.capture_cover_now()
 
     def _on_scope_toggled(self, scope: str, checked: bool) -> None:
         if not checked or scope == self._scope:
@@ -1034,4 +1043,4 @@ class VideoPlayer(QFrame):
         self._resume_after_drag = False
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt 命名
-        return QSize(560, 396)
+        return QSize(560, 380)

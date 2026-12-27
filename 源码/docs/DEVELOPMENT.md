@@ -46,8 +46,11 @@ $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\python.exe scripts\check_markdown_links.py
 .\.venv\Scripts\python.exe scripts\check_repository.py
 .\.venv\Scripts\python.exe scripts\capture_ui.py docs\assets\application.png
+.\.venv\Scripts\python.exe scripts\capture_ui.py docs\assets\application-editor.png --state editor
+.\.venv\Scripts\python.exe scripts\capture_ui.py docs\assets\application-extras.png --state extras
 ~~~
 
+`--state editor` / `--state extras` 用占位视频名（`clip_01.mov`）和渐变占位帧摆出编辑态，`--dialog` 截系统弹窗。
 提交截图前请确认其中没有本地文件路径、个人视频名或其他隐私信息。
 
 ## 端到端验证
