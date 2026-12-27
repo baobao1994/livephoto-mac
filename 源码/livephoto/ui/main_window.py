@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 
 from ..core.models import (
     MAX_CLIP_DURATION,
+    MIN_CLIP_DURATION,
     ClipSegment,
     ConversionOptions,
     OutputBundle,
@@ -161,7 +162,7 @@ class WindowShell(QWidget):
 
 
 class AppHeader(QFrame):
-    """顶部栏：窗口按钮 + 品牌 + 标题 + 隐私胶囊 + 三个工具图标。"""
+    """顶部栏：窗口按钮 + 品牌 + 标题 + 隐私胶囊 + 日志 / 侧栏两个工具图标。"""
 
     def __init__(self, window: "MainWindow") -> None:
         super().__init__(window)
@@ -177,9 +178,6 @@ class AppHeader(QFrame):
         self.title_label = QLabel("视频转 Live 图", self)
         self.title_label.setObjectName("appTitle")
         self.privacy = PrivacyPill("本机处理 · 不上传", self)
-        self.settings_button = IconButton(
-            "sliders", "打开基础设置（显示设置栏并回到基础设置页）", size=34, icon_size=21, parent=self
-        )
         self.log_button = IconButton(
             "message", "显示 / 收起处理日志", size=34, icon_size=21, checkable=True, parent=self
         )
@@ -195,7 +193,6 @@ class AppHeader(QFrame):
         layout.addStretch(1)
         layout.addWidget(self.privacy)
         layout.addSpacing(6)
-        layout.addWidget(self.settings_button)
         layout.addWidget(self.log_button)
         layout.addWidget(self.sidebar_button)
 
@@ -1043,7 +1040,6 @@ class MainWindow(QMainWindow):
 
     def _connect_signals(self) -> None:
         # 顶部栏
-        self.header.settings_button.clicked.connect(self._focus_basic_tab)
         self.header.log_button.toggled.connect(self._on_log_button_toggled)
         self.header.sidebar_button.toggled.connect(self._on_sidebar_button_toggled)
         self.tabs.currentChanged.connect(self._switch_sidebar_tab)
@@ -1105,20 +1101,6 @@ class MainWindow(QMainWindow):
             self.showNormal()
         else:
             self.showFullScreen()
-
-    def _focus_basic_tab(self) -> None:
-        """右上角「基础设置」图标：确保侧栏可见并切到基础设置页，滚回顶部。
-
-        已经停留在基础设置页时（点击原本看不出变化），让分段栏高亮闪动一次，
-        给用户明确反馈。
-        """
-        if not self.sidebar.isVisible():
-            self.header.sidebar_button.setChecked(True)
-        already_basic = self.tabs.currentIndex() == 0
-        self.tabs.setCurrentIndex(0)
-        self.side_scroll.verticalScrollBar().setValue(0)
-        if already_basic:
-            self.tabs.flash()
 
     def _on_sidebar_button_toggled(self, checked: bool) -> None:
         self.sidebar.setVisible(checked)
@@ -1605,6 +1587,17 @@ class MainWindow(QMainWindow):
         text = f"{fps:.2f}".rstrip("0").rstrip(".")
         return f"{text}fps"
 
+    @staticmethod
+    def _default_clip_duration(video_duration: float) -> float:
+        """默认片段时长：优先 3 秒，但给视频结尾留 0.5 秒余量（最短 1 秒）。
+
+        短视频（如 2.9 秒）如果直接取满整段，默认片段和新增片段都会“播到最后”，
+        用户必须手动改结束时间才看得到剪辑效果，所以这里主动留出一点尾巴。
+        """
+        duration = max(0.0, video_duration)
+        preferred = min(3.0, min(MAX_CLIP_DURATION, duration - 0.5))
+        return round(max(MIN_CLIP_DURATION, preferred), 2)
+
     def apply_video_info(self, info: VideoInfo) -> None:
         duration = max(0.0, info.duration)
         if duration < 1.0:
@@ -1618,7 +1611,7 @@ class MainWindow(QMainWindow):
         self.drop_area.set_error(None)
         aspect = str(self.aspect_combo.currentData() or "original")
         self.player.set_source(self._toolchain, source, info, aspect)
-        selected_duration = min(3.0, min(MAX_CLIP_DURATION, duration))
+        selected_duration = self._default_clip_duration(duration)
         midpoint = selected_duration / 2
         self._segments = [ClipSegment(0.0, selected_duration, midpoint)]
         self._current_segment_index = 0
@@ -1731,14 +1724,17 @@ class MainWindow(QMainWindow):
         self._save_current_segment()
         current = self._segments[self._current_segment_index]
         source_duration = self._video_info.duration if self._video_info else 3.0
+        default_duration = self._default_clip_duration(source_duration)
         proposed_start = current.start_time + current.duration
         remaining = source_duration - proposed_start
-        if remaining >= 1.0:
+        if remaining >= MIN_CLIP_DURATION:
             start = proposed_start
-            duration = min(3.0, remaining)
+            duration = min(default_duration, remaining)
         else:
+            # 后面已经放不下最短片段了：从头再来一段默认时长，
+            # 不能退回“整段视频”，否则新增片段永远播放到最后。
             start = 0.0
-            duration = min(3.0, source_duration)
+            duration = default_duration
         segment = ClipSegment(start, duration, start + duration / 2)
         self._segments.append(segment)
         self._current_segment_index = len(self._segments) - 1

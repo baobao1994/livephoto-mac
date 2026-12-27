@@ -993,13 +993,9 @@ def test_header_buttons_toggle_sidebar_and_log_panel(app):
     window.header.log_button.click()
     assert window.status_panel.isHidden() is True
 
-    # 「基础设置」图标：无论停在哪个分段页，都回到基础设置。
-    window.tabs.setCurrentIndex(1)
-    assert window.basic_page.isHidden() is True
-    window.header.settings_button.click()
-    assert window.tabs.currentIndex() == 0
-    assert window.basic_page.isHidden() is False
-    assert window.extras_page.isHidden() is True
+    # 顶栏只保留「日志 / 侧栏」两个图标按钮，不再有基础设置入口。
+    assert not hasattr(window.header, "settings_button")
+    assert not hasattr(window, "_focus_basic_tab")
     window.close()
 
 
@@ -1326,41 +1322,6 @@ def test_scope_toggle_marks_timeline_and_restarts_from_new_scope(app, tmp_path: 
     window.close()
 
 
-def test_settings_button_reveals_basic_tab_and_flashes_when_already_there(app):
-    window = MainWindow()
-    window.resize(1180, 740)
-    window.show()
-    app.processEvents()
-
-    # 停在附加输出：点「基础设置」回到基础设置页。
-    window.tabs.setCurrentIndex(1)
-    app.processEvents()
-    window.header.settings_button.click()
-    app.processEvents()
-    assert window.tabs.currentIndex() == 0
-    assert window.basic_page.isHidden() is False
-    assert window.extras_page.isHidden() is True
-    assert not window.tabs.property("flash")
-
-    # 已经在基础设置页：再点一次会闪烁提示，而不是毫无反应。
-    window.header.settings_button.click()
-    app.processEvents()
-    assert window.tabs.currentIndex() == 0
-    assert window.tabs.property("flash") is True
-    assert 'QFrame#segTrack[flash="true"]' in APP_STYLE
-
-    # 设置栏被收起时：点「基础设置」会先把设置栏显示出来。
-    window.header.sidebar_button.click()
-    app.processEvents()
-    assert window.sidebar.isHidden() is True
-    window.header.settings_button.click()
-    app.processEvents()
-    assert window.sidebar.isHidden() is False
-    assert window.header.sidebar_button.isChecked() is True
-    assert window.tabs.property("flash") is True
-    window.close()
-
-
 def test_log_button_opens_popover_under_button_with_clear_and_close(app):
     window = MainWindow()
     window.resize(1180, 740)
@@ -1437,4 +1398,95 @@ def test_extras_copy_matches_wallpaper_output_and_layout_fits(app, tmp_path: Pat
     )
     app.processEvents()
     assert metrics.horizontalAdvance(combo.currentText()) <= available
+    window.close()
+
+
+def test_short_video_default_and_added_segment_leave_tail_room(app, tmp_path: Path):
+    """短视频（如 2.9 秒）默认片段和新增片段不能直接取满整段视频。"""
+    source = tmp_path / "short.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(2.9, 1280, 720, 30.0, True))
+    window._preview_timer.stop()
+
+    # 默认第一段：留 0.5 秒余量 → 2.4 秒，而不是 0~2.9 整段。
+    assert window.duration_spin.value() == pytest.approx(2.4, abs=0.01)
+    assert window.cover_spin.value() == pytest.approx(1.2, abs=0.01)
+    assert window.player.timeline.marks()[:2] == pytest.approx((0.0, 2.4), abs=0.01)
+    assert window.player._range_for_playback() == pytest.approx((0.0, 2.4), abs=0.01)
+    assert window.trim_ruler._segment == pytest.approx((0.0, 2.4), abs=0.01)
+
+    # 新增片段：后面只剩 0.5 秒放不下最短片段，回到开头也取默认 2.4 秒，
+    # 不能再退回整段 2.9 秒。
+    window.add_segment()
+    assert window.segment_list.count() == 2
+    assert window.start_spin.value() == pytest.approx(0.0, abs=0.01)
+    assert window.duration_spin.value() == pytest.approx(2.4, abs=0.01)
+    assert window.start_spin.value() + window.duration_spin.value() < 2.9 - 0.05
+    assert window.player._range_for_playback() == pytest.approx((0.0, 2.4), abs=0.01)
+    window.close()
+
+
+def test_default_clip_duration_rules_for_short_and_long_videos(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+
+    # 刚好 1 秒的视频无法再留余量，只能取满 1 秒。
+    window.apply_video_info(VideoInfo(1.0, 1280, 720, 30.0, False))
+    window._preview_timer.stop()
+    assert window.duration_spin.value() == pytest.approx(1.0, abs=0.01)
+
+    # 5.04 秒视频：首段仍是 3 秒；第二段取尾部 2.04 秒；第三段从头再来 3 秒。
+    window.apply_video_info(VideoInfo(5.04, 1280, 720, 30.0, False))
+    window._preview_timer.stop()
+    assert window.duration_spin.value() == pytest.approx(3.0, abs=0.01)
+    window.add_segment()
+    assert window.start_spin.value() == pytest.approx(3.0, abs=0.01)
+    assert window.duration_spin.value() == pytest.approx(2.04, abs=0.02)
+    window.add_segment()
+    assert window.start_spin.value() == pytest.approx(0.0, abs=0.01)
+    assert window.duration_spin.value() == pytest.approx(3.0, abs=0.01)
+    window.close()
+
+
+def test_format_rows_show_clear_selected_state(app):
+    window = MainWindow()
+    window.show()
+    app.processEvents()
+
+    heic, jpeg = window.heic_row, window.jpeg_row
+    # 默认选中 HEIC：右侧对勾出现，JPEG 无对勾。
+    assert heic.property("selected") is True
+    assert jpeg.property("selected") is False
+    assert heic.mark_label.isHidden() is False
+    assert jpeg.mark_label.isHidden() is True
+    # 选中态样式：浅紫底 + 紫色描边 + 紫色圆形对勾。
+    selected_rule = _style_rule('QFrame#formatRow[selected="true"]')
+    assert "#F0E8FF" in selected_rule
+    assert "#C3A9EE" in selected_rule
+    mark_rule = _style_rule("QLabel#formatMark")
+    assert PRIMARY in mark_rule
+
+    # 点 JPEG 行：选中态与对勾跟着切换。
+    QTest.mouseClick(jpeg, Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert jpeg.property("selected") is True
+    assert heic.property("selected") is False
+    assert jpeg.mark_label.isHidden() is False
+    assert heic.mark_label.isHidden() is True
+    assert window.target_checks["jpeg"].isChecked() is True
+    assert window.target_checks["heic"].isChecked() is False
+
+    # 鼠标悬停有反馈属性，离开后复位。
+    from PySide6.QtCore import QEvent
+
+    QApplication.sendEvent(jpeg, QEvent(QEvent.Type.Enter))
+    assert jpeg.property("hovered") is True
+    QApplication.sendEvent(jpeg, QEvent(QEvent.Type.Leave))
+    assert jpeg.property("hovered") is False
     window.close()

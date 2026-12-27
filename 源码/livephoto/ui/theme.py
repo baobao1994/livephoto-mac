@@ -302,10 +302,6 @@ QFrame#segTrack {{
     border: 1px solid transparent;
     border-radius: 10px;
 }}
-QFrame#segTrack[flash="true"] {{
-    background: #E5D9FB;
-    border-color: #C3A9EE;
-}}
 QPushButton#segTab {{
     background: transparent;
     border: 1px solid transparent;
@@ -449,11 +445,20 @@ QFrame#formatRow {{
     border: 1px solid transparent;
     border-radius: 10px;
 }}
-QFrame#formatRow[selected="true"] {{
-    background: #E8E8EB;
-}}
 QFrame#formatRow[hovered="true"] {{
     background: #ECECF0;
+}}
+QFrame#formatRow[selected="true"] {{
+    background: #F0E8FF;
+    border: 1px solid #C3A9EE;
+}}
+QFrame#formatRow[selected="true"][hovered="true"] {{
+    background: #ECE0FF;
+    border-color: #B08BEF;
+}}
+QLabel#formatMark {{
+    background: {PRIMARY};
+    border-radius: 9px;
 }}
 QFrame#saveZone {{
     background: transparent;

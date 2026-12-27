@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -413,16 +413,6 @@ class SegmentedTabs(QFrame):
         if changed:
             self.currentChanged.emit(index)
 
-    def flash(self) -> None:
-        """短暂高亮一次：基础设置按钮点击时给用户可见反馈。"""
-        self.setProperty("flash", True)
-        repolish(self)
-        QTimer.singleShot(420, self._clear_flash)
-
-    def _clear_flash(self) -> None:
-        self.setProperty("flash", False)
-        repolish(self)
-
 
 # ── 主操作按钮 ──────────────────────────────────────────────
 class PrimaryButton(QPushButton):
@@ -749,6 +739,7 @@ class FormatOptionRow(QFrame):
         self.key = key
         self.setObjectName("formatRow")
         self.setProperty("selected", False)
+        self.setProperty("hovered", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFixedHeight(34)
         layout = QHBoxLayout(self)
@@ -763,6 +754,15 @@ class FormatOptionRow(QFrame):
         layout.addWidget(self._icon_label)
         layout.addWidget(self.text_label)
         layout.addStretch(1)
+        # 选中时右侧出现紫色圆形对勾，配合紫色描边与浅紫底，让当前格式一眼可辨。
+        self.mark_label = QLabel(self)
+        self.mark_label.setObjectName("formatMark")
+        self.mark_label.setFixedSize(18, 18)
+        self.mark_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.mark_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.mark_label.setPixmap(make_icon("check", "#FFFFFF", 11).pixmap(11, 11))
+        self.mark_label.hide()
+        layout.addWidget(self.mark_label)
 
         self.check = SoftCheckBox(title, self)
         self.check.hide()
@@ -783,16 +783,27 @@ class FormatOptionRow(QFrame):
         selected = self.check.isChecked()
         self.setProperty("selected", selected)
         repolish(self)
+        self.mark_label.setVisible(selected)
         if selected:
-            color = theme.TEXT
+            color = "#6A3BD0"
             style = f"color: {color}; font-size: 13px; font-weight: 600;"
-            icon_color = "#3A3A40"
+            icon_color = theme.PRIMARY
         else:
             color = theme.TEXT_MUTED
             style = f"color: {color}; font-size: 13px; font-weight: 500;"
             icon_color = "#9C9DA5"
         self.text_label.setStyleSheet(style)
         self._icon_label.setPixmap(make_icon(self._icon_name, icon_color, 18).pixmap(18, 18))
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self.setProperty("hovered", True)
+        repolish(self)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        self.setProperty("hovered", False)
+        repolish(self)
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if (
