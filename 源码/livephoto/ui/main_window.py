@@ -22,6 +22,7 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QFontMetrics,
+    QIcon,
     QMouseEvent,
     QPainter,
     QPen,
@@ -79,6 +80,7 @@ from .theme import APP_STYLE
 from .time_spinbox import TimeSpinBox, format_time
 from .trim_timeline import TrimRuler
 from .widgets import (
+    BRAND_ICON_PATH,
     BrandBadge,
     Divider,
     DropIllustration,
@@ -360,6 +362,8 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("视频转 Live 图")
+        if BRAND_ICON_PATH.is_file():
+            self.setWindowIcon(QIcon(str(BRAND_ICON_PATH)))
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(1180, 740)
@@ -1145,6 +1149,14 @@ class MainWindow(QMainWindow):
         self.cover_empty_box.setVisible(not has_video)
         self.trim_editor_box.setVisible(has_video)
         self.trim_empty_box.setVisible(not has_video)
+        # 未导入视频时不展开右侧设置栏，顶栏的日志 / 侧栏按钮也一并隐藏，
+        # 让导入空态保持干净；导入视频后再按侧栏按钮的选中状态决定是否展开。
+        self.header.log_button.setVisible(has_video)
+        self.header.sidebar_button.setVisible(has_video)
+        if has_video:
+            self.sidebar.setVisible(self.header.sidebar_button.isChecked())
+        else:
+            self.sidebar.setVisible(False)
 
     def _on_sound_toggled(self, checked: bool) -> None:
         self.player.set_muted_icon(not checked)
@@ -1644,6 +1656,11 @@ class MainWindow(QMainWindow):
         self.player.clear_source()
         self.trim_ruler.set_state(0.0, (0.0, 0.0), 0.0, 0.0)
         self._reset_preview()
+        self._hide_status_panel()
+        # 回到空态时把侧栏开关恢复为“开”，下次导入视频就会正常展开设置栏。
+        self.header.sidebar_button.blockSignals(True)
+        self.header.sidebar_button.setChecked(True)
+        self.header.sidebar_button.blockSignals(False)
         self._sync_sidebar_state()
         self._refresh_cover_hint(True, False)
 

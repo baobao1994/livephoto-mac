@@ -9,6 +9,7 @@ QSS 很难把开关、分段按钮、主按钮、步骤条这类细节做到设�
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
@@ -19,6 +20,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
 )
 from PySide6.QtWidgets import QGraphicsDropShadowEffect, QProgressBar, QTextEdit
 from PySide6.QtWidgets import (
@@ -37,6 +39,9 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .icons import draw_icon, make_icon, mix
+
+# 顶部栏应用徽标（也是窗口 / Dock 图标）的位图资源：512→256 的透明底 PNG。
+BRAND_ICON_PATH = Path(__file__).resolve().parent / "assets" / "brand_icon.png"
 
 
 def ui_font(pixel_size: float, weight: int = 400) -> QFont:
@@ -127,62 +132,48 @@ class TrafficLights(QWidget):
 
 
 class BrandBadge(QWidget):
-    """渐变紫圆角方块 + 白色播放三角 + 实况圆环（对照设计稿）。"""
+    """顶部栏应用徽标：使用品牌应用图标（紫色渐变圆角方块 + 实况环播放键）。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedSize(40, 40)
+        self._pixmap = QPixmap(str(BRAND_ICON_PATH)) if BRAND_ICON_PATH.is_file() else QPixmap()
 
-    def paintEvent(self, event) -> None:
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt 命名
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        scale = self.width() / 36.0
-        painter.scale(scale, scale)
-        rect = QRectF(1.5, 1.5, 33, 33)
-        gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        gradient.setColorAt(0.0, QColor("#9B66F5"))
-        gradient.setColorAt(0.55, QColor(theme.PRIMARY_TOP))
-        gradient.setColorAt(1.0, QColor(theme.PRIMARY_BOTTOM))
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        if not self._pixmap.isNull():
+            # 四周各留 1px 呼吸位，视觉大小与标题文字对齐。
+            side = float(min(self.width(), self.height())) - 2.0
+            left = (self.width() - side) / 2.0
+            top = (self.height() - side) / 2.0
+            painter.drawPixmap(
+                QRectF(left, top, side, side),
+                self._pixmap,
+                QRectF(self._pixmap.rect()),
+            )
+            painter.end()
+            return
+
+        # 资源文件缺失时的矢量兜底：紫色渐变圆角方块 + 白色播放三角。
+        rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        gradient.setColorAt(0.0, QColor("#9B5CFF"))
+        gradient.setColorAt(1.0, QColor("#6A2BE8"))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(gradient)
         painter.drawRoundedRect(rect, 10.5, 10.5)
-        painter.setPen(QPen(QColor(255, 255, 255, 46), 1.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect.adjusted(0.7, 0.7, -0.7, -0.7), 9.8, 9.8)
-
-        white = QColor("#FFFFFF")
-        # 右上角实况圆环：点状外圈 + 中环 + 实心点
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 235))
-        ring_center = QPointF(25.0, 13.4)
-        for index in range(16):
-            angle = math.radians(index * 22.5)
-            painter.drawEllipse(
-                QPointF(
-                    ring_center.x() + math.cos(angle) * 8.6,
-                    ring_center.y() + math.sin(angle) * 8.6,
-                ),
-                1.05,
-                1.05,
-            )
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor(255, 255, 255, 240), 1.6))
-        painter.drawEllipse(ring_center, 4.6, 4.6)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(white)
-        painter.drawEllipse(ring_center, 1.7, 1.7)
-
-        # 左下角白色播放三角（圆角）
-        play = QPainterPath(QPointF(7.6, 12.8))
-        play.lineTo(7.6, 26.8)
-        play.lineTo(21.4, 19.8)
+        play = QPainterPath(QPointF(15.0, 11.0))
+        play.lineTo(15.0, 29.0)
+        play.lineTo(29.0, 20.0)
         play.closeSubpath()
-        rounded = QPen(QColor("#F6F0FF"), 2.4)
+        rounded = QPen(QColor("#FFFFFF"), 2.4)
         rounded.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        rounded.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(rounded)
-        painter.setBrush(QColor("#F6F0FF"))
+        painter.setBrush(QColor("#FFFFFF"))
         painter.drawPath(play)
+        painter.end()
 
 
 class PrivacyPill(QWidget):

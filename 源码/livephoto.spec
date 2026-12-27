@@ -27,7 +27,7 @@ a = Analysis(
     [str(project_root / "run_gui.py")],
     pathex=[str(project_root)],
     binaries=[(str(ffmpeg_binary), "tools"), *qt_plugin_binaries],
-    datas=[],
+    datas=[(str(project_root / "livephoto" / "ui" / "assets"), "livephoto/ui/assets")],
     hiddenimports=["PIL._tkinter_finder"],
     hookspath=[],
     hooksconfig={},

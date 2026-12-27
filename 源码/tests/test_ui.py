@@ -111,6 +111,10 @@ def test_landing_focuses_on_import_then_reveals_editor(app, tmp_path: Path):
     assert window.trim_editor_box.isHidden() is True
     assert window.cover_empty_box.isHidden() is False
     assert window.trim_empty_box.isHidden() is False
+    # 空态不展开右侧设置栏，顶栏的日志 / 侧栏按钮也不显示。
+    assert window.sidebar.isHidden() is True
+    assert window.header.log_button.isHidden() is True
+    assert window.header.sidebar_button.isHidden() is True
 
     source = tmp_path / "input.mp4"
     source.write_bytes(b"video")
@@ -121,6 +125,11 @@ def test_landing_focuses_on_import_then_reveals_editor(app, tmp_path: Path):
 
     assert window.pages.currentWidget() is window.editor_page
     assert window.step_bar.current() == 1
+    # 导入视频后设置栏默认展开，顶栏两个按钮出现。
+    assert window.sidebar.isHidden() is False
+    assert window.header.sidebar_button.isChecked() is True
+    assert window.header.sidebar_button.isHidden() is False
+    assert window.header.log_button.isHidden() is False
     assert window.editor_only_box.isHidden() is False
     assert window.cover_editor_box.isHidden() is False
     assert window.trim_editor_box.isHidden() is False
@@ -973,14 +982,30 @@ def test_side_panel_scrolls_instead_of_squashing_content(app):
 # ── 设计稿重做后的新控件（2026-12-27）────────────────────────────
 
 
-def test_header_buttons_toggle_sidebar_and_log_panel(app):
+def test_header_buttons_toggle_sidebar_and_log_panel(app, tmp_path: Path):
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
     window = MainWindow()
     window.show()
     app.processEvents()
 
-    # 右上角「侧栏」按钮：显示 / 隐藏设置栏。
+    # 空态：右侧设置栏不展开，右上角两个按钮都不显示。
+    assert window.sidebar.isHidden() is True
+    assert window.header.log_button.isHidden() is True
+    assert window.header.sidebar_button.isHidden() is True
+
+    # 导入视频进入编辑态后按钮出现，设置栏默认展开。
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(8.0, 1280, 720, 30.0, True))
+    window._preview_timer.stop()
+    app.processEvents()
+    assert window.header.sidebar_button.isHidden() is False
+    assert window.header.log_button.isHidden() is False
     assert window.header.sidebar_button.isChecked() is True
     assert window.sidebar.isHidden() is False
+
+    # 右上角「侧栏」按钮：显示 / 隐藏设置栏。
     window.header.sidebar_button.click()
     assert window.sidebar.isHidden() is True
     window.header.sidebar_button.click()
@@ -996,6 +1021,17 @@ def test_header_buttons_toggle_sidebar_and_log_panel(app):
     # 顶栏只保留「日志 / 侧栏」两个图标按钮，不再有基础设置入口。
     assert not hasattr(window.header, "settings_button")
     assert not hasattr(window, "_focus_basic_tab")
+
+    # 回到空态（清空 / 探测失败回到导入页）：侧栏收起、按钮隐藏，侧栏开关复位。
+    window.header.sidebar_button.click()  # 先手动收起侧栏
+    assert window.sidebar.isHidden() is True
+    window._video_info = None
+    window._show_landing()
+    app.processEvents()
+    assert window.sidebar.isHidden() is True
+    assert window.header.log_button.isHidden() is True
+    assert window.header.sidebar_button.isHidden() is True
+    assert window.header.sidebar_button.isChecked() is True
     window.close()
 
 
@@ -1017,9 +1053,8 @@ def test_segmented_tabs_switch_sidebar_pages(app):
     window.close()
 
 
-def test_status_panel_and_cancel_button_follow_busy_state(app):
-    window = MainWindow()
-    window.show()
+def test_status_panel_and_cancel_button_follow_busy_state(app, tmp_path: Path):
+    window = _editor_window(app, tmp_path, duration=8.0)
     app.processEvents()
     assert window.status_panel.isHidden() is True
     assert window.cancel_button.isHidden() is True
@@ -1322,11 +1357,8 @@ def test_scope_toggle_marks_timeline_and_restarts_from_new_scope(app, tmp_path: 
     window.close()
 
 
-def test_log_button_opens_popover_under_button_with_clear_and_close(app):
-    window = MainWindow()
-    window.resize(1180, 740)
-    window.show()
-    app.processEvents()
+def test_log_button_opens_popover_under_button_with_clear_and_close(app, tmp_path: Path):
+    window = _editor_window(app, tmp_path, duration=10.0)
     popover = window._log_popover
     assert popover is window.status_panel
     assert window.log_edit is popover.log_edit
@@ -1489,4 +1521,26 @@ def test_format_rows_show_clear_selected_state(app):
     assert jpeg.property("hovered") is True
     QApplication.sendEvent(jpeg, QEvent(QEvent.Type.Leave))
     assert jpeg.property("hovered") is False
+    window.close()
+
+
+def test_brand_badge_uses_designed_icon_asset(app):
+    """左上角徽标使用新设计的应用图标资源，并且窗口图标也同步。"""
+    from PySide6.QtGui import QPixmap
+
+    from livephoto.ui.widgets import BRAND_ICON_PATH, BrandBadge
+
+    assert BRAND_ICON_PATH.is_file()
+    pixmap = QPixmap(str(BRAND_ICON_PATH))
+    assert not pixmap.isNull()
+    assert pixmap.hasAlphaChannel()
+    assert pixmap.width() == pixmap.height()
+    assert 128 <= pixmap.width() <= 512
+
+    badge = BrandBadge()
+    assert badge.width() == 40
+    assert not badge._pixmap.isNull()
+
+    window = MainWindow()
+    assert not window.windowIcon().isNull()
     window.close()
