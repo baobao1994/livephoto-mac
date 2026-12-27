@@ -299,7 +299,12 @@ QFrame#divider {{
 }}
 QFrame#segTrack {{
     background: #E4E4E9;
+    border: 1px solid transparent;
     border-radius: 10px;
+}}
+QFrame#segTrack[flash="true"] {{
+    background: #E5D9FB;
+    border-color: #C3A9EE;
 }}
 QPushButton#segTab {{
     background: transparent;
@@ -321,7 +326,7 @@ QPushButton#segTab:checked {{
 }}
 QLabel#sectionTitle {{
     color: {TEXT};
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
 }}
 QLabel#fieldSubLabel {{
@@ -365,10 +370,15 @@ QComboBox {{
     color: {TEXT};
     font-size: 14px;
     font-weight: 500;
-    min-height: 26px;
+    min-height: 24px;
 }}
 QComboBox:hover {{
     color: #6A3BD0;
+}}
+/* 附加输出里的机型 / 刷新率并排放在一行，字号小一号才放得下完整机型名 */
+QComboBox#wallpaperDeviceCombo, QComboBox#wallpaperFpsCombo {{
+    font-size: 12px;
+    padding: 0 18px 0 0;
 }}
 QComboBox:disabled {{
     color: {TEXT_FAINT};
@@ -497,10 +507,27 @@ QPushButton#linkButton:hover {{
 QPushButton#linkButton:disabled {{
     color: {TEXT_FAINT};
 }}
-QFrame#statusPanel {{
-    background: #E9E9ED;
-    border: 1px solid #DEDEE4;
-    border-radius: 12px;
+QFrame#logPopoverCard {{
+    background: #FFFFFF;
+    border: 1px solid #E2E2E8;
+    border-radius: 14px;
+}}
+QLabel#logPopoverTitle {{
+    color: {TEXT};
+    font-size: 13px;
+    font-weight: 700;
+}}
+QPushButton#popoverLink {{
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 6px;
+    color: #7A45DC;
+    font-size: 12px;
+    font-weight: 500;
+}}
+QPushButton#popoverLink:hover {{
+    background: #F1E9FD;
 }}
 QLabel#statusLabel {{
     color: #2B2B30;
@@ -523,9 +550,11 @@ QProgressBar::chunk {{
 QTextEdit#logEdit {{
     background: transparent;
     border: none;
-    color: #6E6E76;
-    font-size: 11px;
+    color: #5E5E66;
+    font-size: 12px;
     padding: 0;
+    selection-background-color: #DCCDF8;
+    selection-color: #1D1D1F;
 }}
 QPushButton#cancelButton {{
     background: #FFFFFF;

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
 )
+from PySide6.QtWidgets import QGraphicsDropShadowEffect, QProgressBar, QTextEdit
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -126,7 +127,7 @@ class TrafficLights(QWidget):
 
 
 class BrandBadge(QWidget):
-    """渐变紫圆角方块 + 实况播放标识。"""
+    """渐变紫圆角方块 + 白色播放三角 + 实况圆环（对照设计稿）。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -139,29 +140,49 @@ class BrandBadge(QWidget):
         painter.scale(scale, scale)
         rect = QRectF(1.5, 1.5, 33, 33)
         gradient = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-        gradient.setColorAt(0.0, QColor(theme.PRIMARY_TOP))
+        gradient.setColorAt(0.0, QColor("#9B66F5"))
+        gradient.setColorAt(0.55, QColor(theme.PRIMARY_TOP))
         gradient.setColorAt(1.0, QColor(theme.PRIMARY_BOTTOM))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(gradient)
-        painter.drawRoundedRect(rect, 10, 10)
-        painter.setPen(QPen(QColor(255, 255, 255, 40), 1.2))
+        painter.drawRoundedRect(rect, 10.5, 10.5)
+        painter.setPen(QPen(QColor(255, 255, 255, 46), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect.adjusted(0.8, 0.8, -0.8, -0.8), 9.2, 9.2)
+        painter.drawRoundedRect(rect.adjusted(0.7, 0.7, -0.7, -0.7), 9.8, 9.8)
 
         white = QColor("#FFFFFF")
-        painter.setPen(QPen(white, 2.0))
-        painter.drawEllipse(QPointF(16.5, 20.5), 6.6, 6.6)
+        # 右上角实况圆环：点状外圈 + 中环 + 实心点
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255, 255, 255, 235))
+        ring_center = QPointF(25.0, 13.4)
+        for index in range(16):
+            angle = math.radians(index * 22.5)
+            painter.drawEllipse(
+                QPointF(
+                    ring_center.x() + math.cos(angle) * 8.6,
+                    ring_center.y() + math.sin(angle) * 8.6,
+                ),
+                1.05,
+                1.05,
+            )
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, 240), 1.6))
+        painter.drawEllipse(ring_center, 4.6, 4.6)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(white)
-        play = QPainterPath(QPointF(14.4, 16.9))
-        play.lineTo(20.6, 20.5)
-        play.lineTo(14.4, 24.1)
-        play.closeSubpath()
-        painter.drawPath(play)
+        painter.drawEllipse(ring_center, 1.7, 1.7)
 
-        # 右上角实况圆点
-        for angle_x, angle_y in ((25.0, 8.6), (29.6, 12.4), (21.0, 12.4)):
-            painter.drawEllipse(QPointF(angle_x, angle_y), 1.25, 1.25)
+        # 左下角白色播放三角（圆角）
+        play = QPainterPath(QPointF(7.6, 12.8))
+        play.lineTo(7.6, 26.8)
+        play.lineTo(21.4, 19.8)
+        play.closeSubpath()
+        rounded = QPen(QColor("#F6F0FF"), 2.4)
+        rounded.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        rounded.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(rounded)
+        painter.setBrush(QColor("#F6F0FF"))
+        painter.drawPath(play)
 
 
 class PrivacyPill(QWidget):
@@ -392,6 +413,16 @@ class SegmentedTabs(QFrame):
         if changed:
             self.currentChanged.emit(index)
 
+    def flash(self) -> None:
+        """短暂高亮一次：基础设置按钮点击时给用户可见反馈。"""
+        self.setProperty("flash", True)
+        repolish(self)
+        QTimer.singleShot(420, self._clear_flash)
+
+    def _clear_flash(self) -> None:
+        self.setProperty("flash", False)
+        repolish(self)
+
 
 # ── 主操作按钮 ──────────────────────────────────────────────
 class PrimaryButton(QPushButton):
@@ -447,7 +478,7 @@ class PrimaryButton(QPushButton):
 
 # ── 拖放区插画与步骤条 ──────────────────────────────────────
 class DropIllustration(QWidget):
-    """拖放区中心的相机 + 实况圆环插画。"""
+    """拖放区中心的摄像机 + 实况圆环插画（对照设计稿）。"""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -457,62 +488,75 @@ class DropIllustration(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.scale(self.width() / 176.0, self.height() / 118.0)
-        purple = QColor("#7A45DC")
+        purple = QColor("#7B45DD")
 
+        # 浅紫大圆底
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#E3D8F6"))
-        painter.drawEllipse(QPointF(78, 64), 40, 40)
+        painter.setBrush(QColor("#E6DCF8"))
+        painter.drawEllipse(QPointF(88, 63), 54, 54)
 
-        dashed = QPen(QColor("#D4C5F1"), 1.4)
-        dashed.setStyle(Qt.PenStyle.DashLine)
-        painter.setPen(dashed)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(QPointF(78, 64), 49, 49)
-
-        pen = QPen(purple, 3.0)
+        # 摄像机：圆角机身 + 右侧锥形镜头
+        pen = QPen(purple, 4.2)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
-        painter.drawRoundedRect(QRectF(50, 48, 42, 31), 8, 8)
-        cone = QPainterPath(QPointF(92, 58))
-        cone.lineTo(107, 49)
-        cone.lineTo(107, 78)
-        cone.lineTo(92, 69)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(50, 44, 52, 37), 10, 10)
+        cone = QPainterPath(QPointF(102, 55))
+        cone.lineTo(121, 44)
+        cone.lineTo(121, 85)
+        cone.lineTo(102, 74)
         cone.closeSubpath()
         painter.drawPath(cone)
 
-        # 右上角实况圆环
-        ring_center = QPointF(130, 32)
+        # 右上角实况圆环：点状外圈 + 开口弧环 + 靶心环
+        ring_center = QPointF(131, 32)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(purple)
-        for index in range(8):
-            angle = math.radians(index * 45 + 22.5)
+        for index in range(14):
+            angle = math.radians(index * 360.0 / 14 + 12)
             painter.drawEllipse(
                 QPointF(
-                    ring_center.x() + math.cos(angle) * 13.0,
-                    ring_center.y() + math.sin(angle) * 13.0,
+                    ring_center.x() + math.cos(angle) * 23.0,
+                    ring_center.y() + math.sin(angle) * 23.0,
                 ),
-                2.1,
-                2.1,
+                2.2,
+                2.2,
             )
-        painter.setPen(QPen(purple, 2.2))
+        arc_pen = QPen(purple, 3.6)
+        arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(arc_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(ring_center, 5.6, 5.6)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(purple)
-        painter.drawEllipse(ring_center, 2.2, 2.2)
+        arc_rect = QRectF(
+            ring_center.x() - 13.0, ring_center.y() - 13.0, 26.0, 26.0
+        )
+        arc = QPainterPath()
+        arc.arcMoveTo(arc_rect, 245.0)
+        arc.arcTo(arc_rect, 245.0, -280.0)
+        painter.drawPath(arc)
+        target_pen = QPen(purple, 4.4)
+        target_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(target_pen)
+        painter.drawEllipse(ring_center, 5.0, 5.0)
 
-        # 左下角加号徽标
-        plus_center = QPointF(42, 88)
+        # 左下角加号徽标：白色描边 + 紫色渐变圆 + 白色加号
+        plus_center = QPointF(44, 88)
+        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor("#FFFFFF"))
-        painter.drawEllipse(plus_center, 15.5, 15.5)
-        painter.setBrush(QColor(theme.PRIMARY))
-        painter.drawEllipse(plus_center, 12.5, 12.5)
-        plus_pen = QPen(QColor("#FFFFFF"), 2.4)
+        painter.drawEllipse(plus_center, 17.5, 17.5)
+        gradient = QLinearGradient(
+            QPointF(plus_center.x(), plus_center.y() - 14),
+            QPointF(plus_center.x(), plus_center.y() + 14),
+        )
+        gradient.setColorAt(0.0, QColor("#9B66F5"))
+        gradient.setColorAt(1.0, QColor("#7340DA"))
+        painter.setBrush(gradient)
+        painter.drawEllipse(plus_center, 14.0, 14.0)
+        plus_pen = QPen(QColor("#FFFFFF"), 3.2)
         plus_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(plus_pen)
-        painter.drawLine(QPointF(42, 82.5), QPointF(42, 93.5))
-        painter.drawLine(QPointF(36.5, 88), QPointF(47.5, 88))
+        painter.drawLine(QPointF(44, 81.5), QPointF(44, 94.5))
+        painter.drawLine(QPointF(37.5, 88), QPointF(50.5, 88))
 
 
 class StepIconsRow(QWidget):
@@ -674,8 +718,8 @@ class SegmentChips(QWidget):
     def _apply_icons(self, target: int) -> None:
         for i, button in enumerate(self._buttons):
             color = "#6A3BD0" if i == target else "#7A7A83"
-            button.setIcon(make_icon("film", color, 13))
-            button.setIconSize(QSize(13, 13))
+            button.setIcon(make_icon("film", color, 14))
+            button.setIconSize(QSize(14, 14))
 
     def _activate(self, index: int) -> None:
         if index == self._current:
@@ -706,7 +750,7 @@ class FormatOptionRow(QFrame):
         self.setObjectName("formatRow")
         self.setProperty("selected", False)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(38)
+        self.setFixedHeight(34)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 0, 12, 0)
         layout.setSpacing(9)
@@ -782,7 +826,7 @@ class InlineComboBox(QComboBox):
         draw_icon(
             painter,
             "chevron_down",
-            QRectF(self.width() - 17.0, (self.height() - 14.0) / 2.0, 14.0, 14.0),
+            QRectF(self.width() - 15.0, (self.height() - 13.0) / 2.0, 13.0, 13.0),
             color,
             1.9,
         )
@@ -869,3 +913,109 @@ class Divider(QFrame):
         self.setObjectName("divider")
         self.setFixedHeight(1)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+# ── 顶栏日志浮层 ────────────────────────────────────────────
+class LogPopover(QWidget):
+    """锚定在顶栏「日志」按钮下方的浮层卡片（Qt.Popup，点外部自动收起）。
+
+    以前日志面板塞在侧栏底部，展开时会挤压保存路径与主按钮；改成浮层后
+    内容有独立空间（状态 + 进度条 + 可滚动日志），也不影响侧栏布局。
+    """
+
+    closed = Signal()
+    CARD_WIDTH = 322
+    CARD_MARGIN = 14
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(
+            parent,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setObjectName("logPopover")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(
+            self.CARD_MARGIN, 10, self.CARD_MARGIN, 18
+        )
+        outer.setSpacing(0)
+
+        card = QFrame(self)
+        card.setObjectName("logPopoverCard")
+        card.setFixedWidth(self.CARD_WIDTH)
+        outer.addWidget(card)
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(30)
+        shadow.setOffset(0, 8)
+        shadow.setColor(QColor(24, 18, 48, 88))
+        card.setGraphicsEffect(shadow)
+
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(4)
+        title = QLabel("处理日志", card)
+        title.setObjectName("logPopoverTitle")
+        header.addWidget(title)
+        header.addStretch(1)
+        self.clear_button = QPushButton("清空", card)
+        self.clear_button.setObjectName("popoverLink")
+        self.clear_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_button.setToolTip("清空当前日志")
+        self.close_button = QPushButton("收起", card)
+        self.close_button.setObjectName("popoverLink")
+        self.close_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.close_button.setToolTip("收起日志浮层")
+        header.addWidget(self.clear_button)
+        header.addWidget(self.close_button)
+        layout.addLayout(header)
+
+        self.status_label = QLabel("请先选择视频", card)
+        self.status_label.setObjectName("statusLabel")
+        layout.addWidget(self.status_label)
+
+        self.progress_bar = QProgressBar(card)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(False)
+        self.progress_bar.setFixedHeight(6)
+        layout.addWidget(self.progress_bar)
+
+        self.log_edit = QTextEdit(card)
+        self.log_edit.setObjectName("logEdit")
+        self.log_edit.setReadOnly(True)
+        self.log_edit.setFrameShape(QFrame.Shape.NoFrame)
+        self.log_edit.setPlaceholderText("处理进度和提示会显示在这里")
+        self.log_edit.setFixedHeight(186)
+        layout.addWidget(self.log_edit)
+
+        self.clear_button.clicked.connect(self.log_edit.clear)
+        self.close_button.clicked.connect(self.hide)
+
+    def popup_at(self, anchor: QWidget) -> None:
+        """在 ``anchor`` 按钮正下方靠右弹出（带屏幕边界收敛）。"""
+        self.adjustSize()
+        hint = self.sizeHint()
+        width = max(hint.width(), self.CARD_WIDTH + self.CARD_MARGIN * 2)
+        height = max(hint.height(), 200)
+        bottom_right = anchor.mapToGlobal(QPoint(anchor.width(), anchor.height()))
+        x = bottom_right.x() - self.CARD_WIDTH - self.CARD_MARGIN
+        y = bottom_right.y() + 2
+        screen = anchor.screen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            x = max(area.left() + 8, min(x, area.right() - width - 8))
+            y = max(area.top() + 8, min(y, area.bottom() - height - 8))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().hideEvent(event)
+        self.closed.emit()

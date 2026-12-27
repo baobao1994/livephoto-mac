@@ -85,6 +85,7 @@ from .widgets import (
     FormatOptionRow,
     IconButton,
     InlineComboBox,
+    LogPopover,
     OptionCard,
     PrimaryButton,
     PrivacyPill,
@@ -177,13 +178,13 @@ class AppHeader(QFrame):
         self.title_label.setObjectName("appTitle")
         self.privacy = PrivacyPill("本机处理 · 不上传", self)
         self.settings_button = IconButton(
-            "sliders", "基础设置", size=34, icon_size=20, parent=self
+            "sliders", "打开基础设置（显示设置栏并回到基础设置页）", size=34, icon_size=21, parent=self
         )
         self.log_button = IconButton(
-            "message", "显示 / 收起处理日志", size=34, icon_size=20, checkable=True, parent=self
+            "message", "显示 / 收起处理日志", size=34, icon_size=21, checkable=True, parent=self
         )
         self.sidebar_button = IconButton(
-            "sidebar", "显示 / 隐藏设置栏", size=34, icon_size=20, checkable=True, parent=self
+            "sidebar", "显示 / 隐藏设置栏", size=34, icon_size=21, checkable=True, parent=self
         )
         self.sidebar_button.setChecked(True)
 
@@ -259,8 +260,8 @@ class DropZone(QFrame):
         layout.addSpacing(16)
         self.choose_button = QPushButton("选择文件", self)
         self.choose_button.setObjectName("dropButton")
-        self.choose_button.setIcon(make_icon("file", "#8442F1", 15))
-        self.choose_button.setIconSize(QSize(15, 15))
+        self.choose_button.setIcon(make_icon("file", "#8442F1", 16))
+        self.choose_button.setIconSize(QSize(16, 16))
         self.choose_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.choose_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.choose_button.setToolTip("从磁盘选择视频文件（也可以直接把视频拖进这个区域）")
@@ -429,7 +430,7 @@ class MainWindow(QMainWindow):
         well.setObjectName("fieldWell")
         well.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(well)
-        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setContentsMargins(10, 4, 10, 4)
         layout.setSpacing(0)
         label = QLabel(label_text)
         label.setObjectName("fieldSubLabel")
@@ -490,6 +491,7 @@ class MainWindow(QMainWindow):
         self.sidebar = self._build_sidebar()
         body_layout.addWidget(self.sidebar)
         surface_layout.addWidget(body, 1)
+        self._build_log_popover()
 
     def _build_import_page(self) -> QWidget:
         page = QWidget()
@@ -523,16 +525,16 @@ class MainWindow(QMainWindow):
         bar.setContentsMargins(12, 0, 8, 0)
         bar.setSpacing(8)
         film_icon = QLabel()
-        film_icon.setPixmap(make_pixmap("film", "#5B4A9B", 18))
-        film_icon.setFixedSize(18, 18)
+        film_icon.setPixmap(make_pixmap("film", "#5B4A9B", 19))
+        film_icon.setFixedSize(19, 19)
         self.info_file_label = QLabel("—")
         self.info_file_label.setObjectName("infoFile")
         self.info_label = QLabel("正在读取视频信息…")
         self.info_label.setObjectName("infoMeta")
         self.change_video_button = QPushButton("更换视频")
         self.change_video_button.setObjectName("ghostButton")
-        self.change_video_button.setIcon(make_icon("swap", "#6A3BD0", 14))
-        self.change_video_button.setIconSize(QSize(14, 14))
+        self.change_video_button.setIcon(make_icon("swap", "#6A3BD0", 15))
+        self.change_video_button.setIconSize(QSize(15, 15))
         self.change_video_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.change_video_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.change_video_button.setToolTip("换一个视频（也可以把新视频拖进窗口）")
@@ -558,8 +560,8 @@ class MainWindow(QMainWindow):
         self.segment_list = self.segment_chips
         self.add_segment_button = QPushButton("添加片段")
         self.add_segment_button.setObjectName("addSegmentButton")
-        self.add_segment_button.setIcon(make_icon("plus", "#7A7A83", 13))
-        self.add_segment_button.setIconSize(QSize(13, 13))
+        self.add_segment_button.setIcon(make_icon("plus", "#7A7A83", 14))
+        self.add_segment_button.setIconSize(QSize(14, 14))
         self.add_segment_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_segment_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.add_segment_button.setToolTip("新增一个片段：默认接在当前片段后面（不够 1 秒时从 0 秒开始）")
@@ -628,7 +630,7 @@ class MainWindow(QMainWindow):
         self.side_content = QWidget()
         self.side_content.setObjectName("sideContent")
         content_layout = QVBoxLayout(self.side_content)
-        content_layout.setContentsMargins(14, 10, 14, 8)
+        content_layout.setContentsMargins(14, 6, 14, 4)
         content_layout.setSpacing(0)
         self.basic_page = self._build_basic_page()
         self.extras_page = self._build_extras_page()
@@ -646,31 +648,8 @@ class MainWindow(QMainWindow):
         footer_layout.setContentsMargins(18, 6, 18, 12)
         footer_layout.setSpacing(7)
 
-        # 处理状态 / 日志面板（默认隐藏，处理中或手动打开时出现）
-        self.status_panel = QFrame()
-        self.status_panel.setObjectName("statusPanel")
-        status_layout = QVBoxLayout(self.status_panel)
-        status_layout.setContentsMargins(10, 8, 10, 8)
-        status_layout.setSpacing(6)
-        self.status_label = QLabel("请先选择视频")
-        self.status_label.setObjectName("statusLabel")
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(0)
-        self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(6)
-        self.log_edit = QTextEdit()
-        self.log_edit.setObjectName("logEdit")
-        self.log_edit.setReadOnly(True)
-        self.log_edit.setFrameShape(QFrame.Shape.NoFrame)
-        self.log_edit.setPlaceholderText("处理进度和提示会显示在这里")
-        self.log_edit.setFixedHeight(46)
-        status_layout.addWidget(self.status_label)
-        status_layout.addWidget(self.progress_bar)
-        status_layout.addWidget(self.log_edit)
-        self.status_panel.setVisible(False)
-        footer_layout.addWidget(self.status_panel)
-
+        # 状态 / 日志改为顶栏日志按钮下方的浮层（见 _build_log_popover），
+        # 不再挤占侧栏底部；这里只保留保存路径、取消 / 打开成品与主按钮。
         # 保存路径
         save_title = self._section_title("保存路径")
         save_row = QWidget()
@@ -722,17 +701,40 @@ class MainWindow(QMainWindow):
         layout.addWidget(footer)
         return sidebar
 
+    def _build_log_popover(self) -> None:
+        """顶栏日志按钮对应的浮层：状态 + 进度条 + 可滚动日志。"""
+        popover = LogPopover(self)
+        self._log_popover = popover
+        self.status_panel = popover
+        self.status_label = popover.status_label
+        self.progress_bar = popover.progress_bar
+        self.log_edit = popover.log_edit
+        popover.closed.connect(self._on_log_popover_closed)
+
+    def _dismiss_log_popover(self) -> None:
+        popover = getattr(self, "_log_popover", None)
+        if popover is not None and not popover.isHidden():
+            popover.hide()
+
+    def moveEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().moveEvent(event)
+        self._dismiss_log_popover()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)
+        self._dismiss_log_popover()
+
     def _build_basic_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(5)
+        layout.setSpacing(3)
 
         # ── 仅在已导入视频时出现的三项：画质 / 画面比例 / 声音 ──
         self.editor_only_box = QWidget()
         editor_box = QVBoxLayout(self.editor_only_box)
         editor_box.setContentsMargins(0, 0, 0, 0)
-        editor_box.setSpacing(4)
+        editor_box.setSpacing(1)
 
         self.quality_combo = InlineComboBox()
         self.quality_combo.addItem("快速", "fast")
@@ -840,7 +842,8 @@ class MainWindow(QMainWindow):
         cover_box.addWidget(cover_row)
         self.cover_hint_label = QLabel("")
         self.cover_hint_label.setObjectName("mutedHint")
-        self.cover_hint_label.setWordWrap(True)
+        # 侧栏宽度固定（312），提示文案都控制在一行内，避免自动换行把页面撑高。
+        self.cover_hint_label.setWordWrap(False)
         cover_box.addWidget(self.cover_hint_label)
 
         custom_row = QWidget()
@@ -926,7 +929,7 @@ class MainWindow(QMainWindow):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
+        layout.setSpacing(6)
 
         self.wallpaper_tile = OptionCard(
             "iPhone 锁屏动态壁纸",
@@ -964,18 +967,23 @@ class MainWindow(QMainWindow):
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.wallpaper_fps_combo.setMinimumContentsLength(6)
-        self.wallpaper_fps_combo.addItem("60 fps · 通用", 60)
-        self.wallpaper_fps_combo.addItem("120 fps · ProMotion", 120)
-        options_layout.addWidget(self._make_well("壁纸机型", self.wallpaper_device_combo))
-        fps_row = QWidget()
-        fps_layout = QHBoxLayout(fps_row)
-        fps_layout.setContentsMargins(0, 0, 0, 0)
-        fps_layout.setSpacing(0)
+        self.wallpaper_fps_combo.addItem("60", 60)
+        self.wallpaper_fps_combo.addItem("120", 120)
+        self.wallpaper_fps_combo.setToolTip(
+            "60 fps：所有机型通用；120 fps：ProMotion 机型更顺滑（需机型屏幕支持）"
+        )
+        # 机型与刷新率并排一行，展开壁纸选项时也不至于把侧栏撑出滚动条。
+        options_row = QWidget()
+        options_row_layout = QHBoxLayout(options_row)
+        options_row_layout.setContentsMargins(0, 0, 0, 0)
+        options_row_layout.setSpacing(8)
+        options_row_layout.addWidget(
+            self._make_well("壁纸机型", self.wallpaper_device_combo), 1
+        )
         fps_well = self._make_well("刷新率", self.wallpaper_fps_combo)
-        fps_well.setFixedWidth(148)
-        fps_layout.addWidget(fps_well)
-        fps_layout.addStretch(1)
-        options_layout.addWidget(fps_row)
+        fps_well.setFixedWidth(72)
+        options_row_layout.addWidget(fps_well)
+        options_layout.addWidget(options_row)
         self.wallpaper_hint_label = QLabel("")
         self.wallpaper_hint_label.setObjectName("optionHint")
         self.wallpaper_hint_label.setWordWrap(True)
@@ -1005,9 +1013,9 @@ class MainWindow(QMainWindow):
         )
         self.import_photos_check.setChecked(sys.platform == "darwin")
         self.import_photos_check.setVisible(sys.platform == "darwin")
-        self.open_photos_check = SoftCheckBox("转换完成后打开 Mac「照片」")
+        self.open_photos_check = SoftCheckBox("导入后自动打开 Mac「照片」")
         self.open_photos_check.setObjectName("openPhotos")
-        self.open_photos_check.setToolTip("导入成功后顺便打开 Mac「照片」")
+        self.open_photos_check.setToolTip("成功导入 Mac「照片」后自动打开它")
         self.open_photos_check.setChecked(sys.platform == "darwin")
         self.open_photos_check.setVisible(sys.platform == "darwin")
         mac_layout.addWidget(mac_title)
@@ -1016,6 +1024,12 @@ class MainWindow(QMainWindow):
         self.mac_options.setVisible(sys.platform == "darwin")
         layout.addWidget(self.mac_options)
 
+        # 「生成后先预览封面」属于生成流程选项而不是附加输出，单独分组放底部。
+        layout.addSpacing(2)
+        layout.addWidget(Divider())
+        flow_title = QLabel("生成流程")
+        flow_title.setObjectName("fieldSubLabel")
+        layout.addWidget(flow_title)
         self.preview_tile = OptionCard(
             "生成后先预览封面",
             "先看封面再保存成品",
@@ -1054,6 +1068,9 @@ class MainWindow(QMainWindow):
         self.preview_strip.thumb_clicked.connect(self._preview_thumb_clicked)
         self.preview_strip.range_dragged.connect(self._on_strip_range_dragged)
         self.trim_ruler.seek_requested.connect(self.player.seek)
+        self.trim_ruler.range_dragged.connect(self._on_strip_range_dragged)
+        self.trim_ruler.cover_dragged.connect(self._on_ruler_cover_dragged)
+        self.player.scopeChanged.connect(self._on_scope_changed)
         self.current_cover_button.clicked.connect(self.player.capture_cover_now)
         self.recommended_cover_button.clicked.connect(self._restore_recommended_cover)
         self.use_cover_image_check.toggled.connect(self._sync_cover_image_state)
@@ -1090,30 +1107,50 @@ class MainWindow(QMainWindow):
             self.showFullScreen()
 
     def _focus_basic_tab(self) -> None:
+        """右上角「基础设置」图标：确保侧栏可见并切到基础设置页，滚回顶部。
+
+        已经停留在基础设置页时（点击原本看不出变化），让分段栏高亮闪动一次，
+        给用户明确反馈。
+        """
         if not self.sidebar.isVisible():
             self.header.sidebar_button.setChecked(True)
+        already_basic = self.tabs.currentIndex() == 0
         self.tabs.setCurrentIndex(0)
+        self.side_scroll.verticalScrollBar().setValue(0)
+        if already_basic:
+            self.tabs.flash()
 
     def _on_sidebar_button_toggled(self, checked: bool) -> None:
         self.sidebar.setVisible(checked)
 
     def _on_log_button_toggled(self, checked: bool) -> None:
-        self.status_panel.setVisible(checked)
-        self._status_visible = checked
+        if checked:
+            self._log_popover.popup_at(self.header.log_button)
+            self._status_visible = True
+        else:
+            self._log_popover.hide()
+            self._status_visible = False
+
+    def _on_log_popover_closed(self) -> None:
+        """浮层被点外部 / 收起按钮关掉时，让顶栏日志按钮同步回到未选中。"""
+        self._status_visible = False
+        if self.header.log_button.isChecked():
+            self.header.log_button.blockSignals(True)
+            self.header.log_button.setChecked(False)
+            self.header.log_button.blockSignals(False)
 
     def _show_status_panel(self) -> None:
         if not self.header.log_button.isChecked():
             self.header.log_button.setChecked(True)
-        else:
-            self.status_panel.setVisible(True)
+        elif self._log_popover.isHidden():
+            self._log_popover.popup_at(self.header.log_button)
             self._status_visible = True
 
     def _hide_status_panel(self) -> None:
         if self.header.log_button.isChecked():
             self.header.log_button.setChecked(False)
-        else:
-            self.status_panel.setVisible(False)
-            self._status_visible = False
+        elif not self._log_popover.isHidden():
+            self._log_popover.hide()
 
     def _switch_sidebar_tab(self, index: int) -> None:
         self.basic_page.setVisible(index == 0)
@@ -1173,7 +1210,7 @@ class MainWindow(QMainWindow):
         fps = self._current_wallpaper_fps()
         lines = [
             f"输出 {device.resolution_text} · {fps}fps · HEVC（hvc1）",
-            "主照片取 0.50 秒处，循环播放整段片段",
+            "取片段开头 1 秒；主照片取 0.50 秒处",
         ]
         warning = fps > device.fps
         if warning:
@@ -1210,13 +1247,13 @@ class MainWindow(QMainWindow):
         cover = self.cover_spin.value()
         warning = False
         if custom_cover:
-            text = "正在使用自定义封面图片；点「当前画面」可切回视频帧。"
+            text = "自定义封面图片 · 点「当前画面」切回"
         elif recommended:
-            text = f"推荐取片段正中（{format_time(cover)}），最稳妥"
+            text = f"推荐取片段正中（{format_time(cover)}）"
         elif cover_is_wallpaper_safe(start, duration, cover):
-            text = f"已自定义封面时刻 {format_time(cover)}（25%~75% 安全区）"
+            text = f"自定义封面 {format_time(cover)} · 25%~75% 安全区"
         else:
-            text = "封面靠近片段边缘，锁屏动态壁纸可能不可用"
+            text = "封面靠近片段边缘，壁纸可能不可用"
             warning = True
         self.cover_hint_label.setText(text)
         self.cover_hint_label.setProperty("warning", warning)
@@ -1254,6 +1291,9 @@ class MainWindow(QMainWindow):
                 (start, start + duration),
                 cover,
                 self.player.current_position(),
+            )
+            self.preview_strip.set_scale(
+                self._video_info.duration, self.trim_ruler.span_px()
             )
         self.preview_strip.set_spec(
             start=start,
@@ -1382,6 +1422,24 @@ class MainWindow(QMainWindow):
             duration = round(min(MAX_CLIP_DURATION, end - start), 2)
             if abs(duration - self.duration_spin.value()) >= 0.005:
                 self.duration_spin.setValue(duration)
+
+    def _on_ruler_cover_dragged(self, new_cover: float) -> None:
+        """拖动时间尺上的黄色「封面」标记：改写封面时刻并吸附推荐位置。"""
+        if self._video_info is None or self._busy:
+            return
+        start = self.start_spin.value()
+        end = start + self.duration_spin.value()
+        value = round(max(start, min(end, new_cover)), 2)
+        if abs(value - self.cover_spin.value()) >= 0.005:
+            self.cover_spin.setValue(value)
+
+    def _on_scope_changed(self, scope: str) -> None:
+        """「仅片段 / 整段视频」切换后的状态提示（播放器已跳到新范围起点）。"""
+        if scope == "full":
+            self.status_label.setText("播放范围：整段视频（从 00:00.00 开始）")
+        else:
+            start = self.start_spin.value()
+            self.status_label.setText(f"播放范围：当前片段（从 {format_time(start)} 开始）")
 
     # ── 封面选择 ────────────────────────────────────────────
     def _set_cover_from_position(self, position: float) -> None:
@@ -1612,13 +1670,11 @@ class MainWindow(QMainWindow):
             self.duration_spin.value(),
             self.cover_spin.value(),
         )
-        self._refresh_segment_list()
+        # 只刷新按钮文案 / 删除按钮，不重建片段芯片：
+        # 之前这里重建芯片时仍传旧的 _current_segment_index，会把刚点中的片段弹回旧选中。
+        self._update_segment_controls()
 
-    def _refresh_segment_list(self) -> None:
-        labels = [f"片段 {index}" for index in range(1, len(self._segments) + 1)]
-        self.segment_list.blockSignals(True)
-        self.segment_list.set_segments(labels, self._current_segment_index)
-        self.segment_list.blockSignals(False)
+    def _update_segment_controls(self) -> None:
         self.remove_segment_button.setEnabled(
             not self._busy and len(self._segments) > 1
         )
@@ -1628,6 +1684,13 @@ class MainWindow(QMainWindow):
             if count == 1
             else f"生成 {count} 个片段的 Live 图"
         )
+
+    def _refresh_segment_list(self) -> None:
+        labels = [f"片段 {index}" for index in range(1, len(self._segments) + 1)]
+        self.segment_list.blockSignals(True)
+        self.segment_list.set_segments(labels, self._current_segment_index)
+        self.segment_list.blockSignals(False)
+        self._update_segment_controls()
 
     def _load_segment(self, index: int) -> None:
         if not 0 <= index < len(self._segments):
@@ -1662,6 +1725,7 @@ class MainWindow(QMainWindow):
         self._save_current_segment()
         self._current_segment_index = row
         self._load_segment(row)
+        self._refresh_segment_list()
 
     def add_segment(self) -> None:
         self._save_current_segment()

@@ -594,6 +594,7 @@ class FramePreviewStrip(QFrame):
         self._cover = 0.0
         self._recommended = False
         self._drag_base: tuple[float, float] | None = None
+        self._pixels_per_second = 0.0
         self.range_area.grip_pressed.connect(self._on_grip_pressed)
         self.range_area.grip_dragged.connect(self._on_grip_dragged)
         self.range_area.grip_released.connect(self._on_grip_released)
@@ -690,6 +691,13 @@ class FramePreviewStrip(QFrame):
             self.thumbs[key].set_highlight(key == "cover")
             self._captions[key] = f"{title_text} —"
 
+    def set_scale(self, total: float, span_px: float) -> None:
+        """与时间尺共用同一时间刻度：每像素对应的秒数。"""
+        self._pixels_per_second = span_px / total if total > 0 and span_px > 0 else 0.0
+        self.range_area.setToolTip(
+            "拖动胶片条两端手柄可微调片段范围（与上方时间尺同一刻度）"
+        )
+
     # ── 范围手柄拖动 ────────────────────────────────────────
     def _on_grip_pressed(self, edge: str) -> None:
         self._drag_edge = edge
@@ -699,8 +707,11 @@ class FramePreviewStrip(QFrame):
         if self._drag_base is None or self._duration <= 0:
             return
         base_start, base_end = self._drag_base
-        area_width = max(1.0, float(self.range_area.width()))
-        dt = total_dx / area_width * self._duration
+        if self._pixels_per_second > 0:
+            dt = total_dx / self._pixels_per_second
+        else:
+            area_width = max(1.0, float(self.range_area.width()))
+            dt = total_dx / area_width * self._duration
         if edge == "start":
             new_start = max(0.0, min(base_end - 0.5, base_start + dt))
             new_end = base_end

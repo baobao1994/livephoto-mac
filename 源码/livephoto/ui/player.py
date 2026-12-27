@@ -246,6 +246,18 @@ class TimelineSlider(QSlider):
         self._segment = (0.0, 0.0)
         self._cover = 0.0
         self._total = 0.0
+        self._scope_mode = "segment"
+
+    def set_scope_mode(self, scope: str) -> None:
+        """仅片段模式显示片段色带与封面刻度；整段视频模式只留整段进度。"""
+        scope = "full" if scope == "full" else "segment"
+        if scope == self._scope_mode:
+            return
+        self._scope_mode = scope
+        self.update()
+
+    def scope_mode(self) -> str:
+        return self._scope_mode
 
     def set_marks(
         self, segment: tuple[float, float], cover: float, total: float
@@ -311,7 +323,8 @@ class TimelineSlider(QSlider):
         painter.drawRoundedRect(QRectF(left, center_y - 2.5, span, 5.0), 2.5, 2.5)
 
         start, end = self._segment
-        if self._total > 0 and end - start > 0.001:
+        segment_mode = self._scope_mode == "segment"
+        if segment_mode and self._total > 0 and end - start > 0.001:
             band_left = x_of(start)
             band_right = max(band_left + 4.0, x_of(end))
             painter.setBrush(QColor(245, 200, 75, 60 if enabled else 30))
@@ -333,13 +346,14 @@ class TimelineSlider(QSlider):
                     2.5,
                 )
 
-            cover_x = x_of(self._cover)
-            cover_pen = QPen(
-                QColor("#F5C84B") if enabled else QColor(245, 200, 75, 110), 2.2
-            )
-            cover_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            painter.setPen(cover_pen)
-            painter.drawLine(QPointF(cover_x, center_y - 6.0), QPointF(cover_x, center_y + 6.0))
+            if segment_mode:
+                cover_x = x_of(self._cover)
+                cover_pen = QPen(
+                    QColor("#F5C84B") if enabled else QColor(245, 200, 75, 110), 2.2
+                )
+                cover_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(cover_pen)
+                painter.drawLine(QPointF(cover_x, center_y - 6.0), QPointF(cover_x, center_y + 6.0))
 
             if enabled:
                 painter.setPen(Qt.PenStyle.NoPen)
@@ -987,16 +1001,23 @@ class VideoPlayer(QFrame):
         if not checked or scope == self._scope:
             return
         self._scope = scope
-        self.scopeChanged.emit(scope)
+        self.timeline.set_scope_mode(scope)
         if self._source is None:
+            self.scopeChanged.emit(scope)
             return
-        range_start, range_end = self._range_for_playback()
-        inside = range_start - 0.01 <= self._position < range_end
+        # 切换播放范围时立刻回到新范围的起点，并载入对应画面：
+        # 仅片段 → 片段起点；整段视频 → 00:00.00。正在播放则从新起点继续播放。
+        range_start, _ = self._range_for_playback()
+        self._stop_session()
+        self._position = range_start
+        self._sync_timeline()
+        self._sync_time_label()
+        self.positionChanged.emit(range_start)
         if self._playing:
-            self._stop_session()
-            self._start_session(self._position if inside else range_start)
-        elif not inside:
-            self.seek(range_start)
+            self._start_session(range_start)
+        else:
+            self._request_frame(range_start)
+        self.scopeChanged.emit(scope)
 
     def _on_slider_pressed(self) -> None:
         if self._source is None:

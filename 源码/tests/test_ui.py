@@ -1194,3 +1194,247 @@ def test_paico_react_project_untouched_and_design_assets_present():
     assert (root / "livephoto" / "ui" / "icons.py").is_file()
     assert (root / "livephoto" / "ui" / "widgets.py").is_file()
     assert (root / "livephoto" / "ui" / "trim_timeline.py").is_file()
+
+
+# ── 第二轮交互修复（2026-12-27）：多片段、时间尺、播放范围、顶栏按钮、日志浮层 ──
+
+
+def _editor_window(app, tmp_path: Path, duration: float = 10.0) -> MainWindow:
+    """带 10 秒视频的编辑态窗口（不抽帧）。"""
+    source = tmp_path / "input.mp4"
+    source.write_bytes(b"video")
+    window = MainWindow()
+    window.input_edit.setText(str(source))
+    window.output_edit.setText(str(tmp_path / "out"))
+    window.apply_video_info(VideoInfo(duration, 1280, 720, 30.0, True))
+    window._preview_timer.stop()
+    window.resize(1180, 740)
+    window.show()
+    app.processEvents()
+    return window
+
+
+def test_clicking_segment_chips_switches_and_keeps_selection(app, tmp_path: Path):
+    window = _editor_window(app, tmp_path, duration=20.0)
+    window.start_spin.setValue(2.0)
+    window.duration_spin.setValue(3.0)
+    window.cover_spin.setValue(3.0)
+    window.add_segment()
+    app.processEvents()
+    assert window.segment_list.count() == 2
+    assert window._current_segment_index == 1
+    assert window.start_spin.value() == pytest.approx(5.0)
+
+    chips = window.segment_chips._buttons
+    assert len(chips) == 2
+
+    # 点第一枚芯片：切回片段 1，芯片选中态跟着切过去且不会弹回旧片段。
+    QTest.mouseClick(chips[0], Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert window._current_segment_index == 0
+    assert window.segment_list.currentRow() == 0
+    assert window.start_spin.value() == pytest.approx(2.0)
+    assert window.cover_spin.value() == pytest.approx(3.0)
+    chips = window.segment_chips._buttons
+    assert [chip.isChecked() for chip in chips] == [True, False]
+
+    # 再点第二枚芯片：切回片段 2。
+    QTest.mouseClick(chips[1], Qt.MouseButton.LeftButton)
+    app.processEvents()
+    assert window._current_segment_index == 1
+    assert window.segment_list.currentRow() == 1
+    assert window.start_spin.value() == pytest.approx(5.0)
+    assert [chip.isChecked() for chip in window.segment_chips._buttons] == [False, True]
+    window.close()
+
+
+def test_trim_ruler_drag_handles_and_cover_badge_edit_segment(app, tmp_path: Path):
+    window = _editor_window(app, tmp_path, duration=10.0)
+    window.start_spin.setValue(2.0)
+    window.duration_spin.setValue(4.0)
+    window.cover_spin.setValue(4.0)
+    app.processEvents()
+
+    ruler = window.trim_ruler
+    pps = ruler.pixels_per_second()
+    assert pps > 0
+    # 胶片条与时间尺共用同一刻度（每秒像素一致）。
+    assert window.preview_strip._pixels_per_second == pytest.approx(pps)
+
+    def drag(from_x: float, to_x: float, y: int = 30) -> None:
+        start = QPoint(round(from_x), y)
+        end = QPoint(round(to_x), y)
+        QTest.mousePress(ruler, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+        QTest.mouseMove(ruler, end)
+        QTest.mouseRelease(ruler, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+        app.processEvents()
+
+    # 拖左端手柄右移 1 秒：起点 +1，时长不变，封面时刻跟随平移。
+    drag(ruler._x_of(2.0), ruler._x_of(2.0) + pps)
+    assert window.start_spin.value() == pytest.approx(3.0, abs=0.05)
+    assert window.duration_spin.value() == pytest.approx(4.0, abs=0.05)
+    assert window.cover_spin.value() == pytest.approx(5.0, abs=0.05)
+    assert ruler._segment == pytest.approx((3.0, 7.0), abs=0.05)
+
+    # 拖右端手柄左移 0.5 秒：片段缩短，封面时刻跟着夹回新范围内。
+    end_x = ruler._x_of(window.start_spin.value() + window.duration_spin.value())
+    drag(end_x, end_x - pps * 0.5)
+    assert window.duration_spin.value() == pytest.approx(3.5, abs=0.05)
+    assert window.cover_spin.value() == pytest.approx(4.75, abs=0.05)
+
+    # 拖黄色「封面」徽标左移 0.6 秒：只改封面时刻。
+    start = window.start_spin.value()
+    duration = window.duration_spin.value()
+    cx = ruler._badge_rect.center().x()
+    drag(cx, cx - pps * 0.6, y=8)
+    assert window.cover_spin.value() == pytest.approx(4.15, abs=0.06)
+    assert window.start_spin.value() == pytest.approx(start, abs=0.02)
+    assert window.duration_spin.value() == pytest.approx(duration, abs=0.02)
+    window.close()
+
+
+def test_scope_toggle_marks_timeline_and_restarts_from_new_scope(app, tmp_path: Path):
+    window = _editor_window(app, tmp_path, duration=10.0)
+    window.start_spin.setValue(2.0)
+    window.duration_spin.setValue(4.0)
+    app.processEvents()
+    assert window.player.scope == "segment"
+    assert window.player.timeline.scope_mode() == "segment"
+
+    window.player.seek(4.0)
+    app.processEvents()
+    assert window.player.current_position() == pytest.approx(4.0, abs=0.05)
+
+    # 切到整段视频：进度条去掉片段亮带，位置回到 00:00，状态文案同步。
+    window.player.scope_full_button.click()
+    app.processEvents()
+    assert window.player.scope == "full"
+    assert window.player.timeline.scope_mode() == "full"
+    assert window.player.current_position() == pytest.approx(0.0, abs=0.05)
+    assert "整段视频" in window.status_label.text()
+    assert "00:00.00" in window.status_label.text()
+
+    # 切回仅片段：位置跳到片段起点，状态文案恢复。
+    window.player.seek(5.0)
+    window.player.scope_segment_button.click()
+    app.processEvents()
+    assert window.player.scope == "segment"
+    assert window.player.timeline.scope_mode() == "segment"
+    assert window.player.current_position() == pytest.approx(2.0, abs=0.05)
+    assert "当前片段" in window.status_label.text()
+    assert "00:02.00" in window.status_label.text()
+    window.close()
+
+
+def test_settings_button_reveals_basic_tab_and_flashes_when_already_there(app):
+    window = MainWindow()
+    window.resize(1180, 740)
+    window.show()
+    app.processEvents()
+
+    # 停在附加输出：点「基础设置」回到基础设置页。
+    window.tabs.setCurrentIndex(1)
+    app.processEvents()
+    window.header.settings_button.click()
+    app.processEvents()
+    assert window.tabs.currentIndex() == 0
+    assert window.basic_page.isHidden() is False
+    assert window.extras_page.isHidden() is True
+    assert not window.tabs.property("flash")
+
+    # 已经在基础设置页：再点一次会闪烁提示，而不是毫无反应。
+    window.header.settings_button.click()
+    app.processEvents()
+    assert window.tabs.currentIndex() == 0
+    assert window.tabs.property("flash") is True
+    assert 'QFrame#segTrack[flash="true"]' in APP_STYLE
+
+    # 设置栏被收起时：点「基础设置」会先把设置栏显示出来。
+    window.header.sidebar_button.click()
+    app.processEvents()
+    assert window.sidebar.isHidden() is True
+    window.header.settings_button.click()
+    app.processEvents()
+    assert window.sidebar.isHidden() is False
+    assert window.header.sidebar_button.isChecked() is True
+    assert window.tabs.property("flash") is True
+    window.close()
+
+
+def test_log_button_opens_popover_under_button_with_clear_and_close(app):
+    window = MainWindow()
+    window.resize(1180, 740)
+    window.show()
+    app.processEvents()
+    popover = window._log_popover
+    assert popover is window.status_panel
+    assert window.log_edit is popover.log_edit
+    assert popover.isHidden() is True
+
+    button = window.header.log_button
+    button.click()
+    app.processEvents()
+    assert popover.isHidden() is False
+    assert button.isChecked() is True
+
+    # 浮层贴着日志按钮下方、右缘对齐按钮右侧（屏幕内收敛）。
+    anchor_bottom_right = button.mapToGlobal(QPoint(button.width(), button.height()))
+    screen = QApplication.primaryScreen().availableGeometry()
+    card_right = popover.x() + popover.CARD_MARGIN + popover.CARD_WIDTH
+    assert popover.y() == anchor_bottom_right.y() + 2
+    expected_right = min(anchor_bottom_right.x(), screen.right() + 1 - 8) - popover.CARD_MARGIN
+    assert card_right == pytest.approx(expected_right, abs=2)
+    assert popover.x() >= screen.left() + 8
+
+    # 清空与收起按钮生效，「收起」同步取消顶栏按钮的选中态。
+    window.log_edit.setPlainText("第一行日志")
+    window.status_label.setText("正在处理…")
+    popover.clear_button.click()
+    app.processEvents()
+    assert window.log_edit.toPlainText() == ""
+    # 清空只清日志文本，当前状态文案保留（生成中清空也不能丢掉进度说明）。
+    assert window.status_label.text() == "正在处理…"
+
+    popover.close_button.click()
+    app.processEvents()
+    assert popover.isHidden() is True
+    assert button.isChecked() is False
+    window.close()
+
+
+def test_extras_copy_matches_wallpaper_output_and_layout_fits(app, tmp_path: Path):
+    window = _editor_window(app, tmp_path, duration=10.0)
+    window.tabs.setCurrentIndex(1)
+    window.wallpaper_check.setChecked(True)
+    app.processEvents()
+
+    hint = window.wallpaper_hint_label.text()
+    assert "取片段开头 1 秒" in hint
+    assert "主照片取 0.50 秒处" in hint
+    assert "循环播放整段片段" not in hint
+    assert window.open_photos_check.text() == "导入后自动打开 Mac「照片」"
+    # 刷新率下拉紧贴「刷新率」标签只放数字，节省宽度留给机型全名。
+    assert window.wallpaper_fps_combo.itemText(0) == "60"
+    assert window.wallpaper_fps_combo.itemText(1) == "120"
+    flow_labels = [label.text() for label in window.extras_page.findChildren(type(window.status_label))]
+    assert "生成流程" in flow_labels
+
+    # 默认窗口（1180×740）展开壁纸选项后侧栏不应出现滚动条；
+    # 机型下拉框完整显示当前机型（含通用档位的分辨率）。
+    assert window.side_scroll.verticalScrollBar().maximum() == 0
+    combo = window.wallpaper_device_combo
+    available = combo.width() - 18
+    from PySide6.QtGui import QFontMetrics
+
+    metrics = QFontMetrics(combo.font())
+    # 所有机型名（含最长的「iPhone SE（第 3 代）」和「通用（1080 × 1920）」）都放得下。
+    for index in range(combo.count()):
+        label = combo.itemText(index)
+        if label:
+            assert metrics.horizontalAdvance(label) <= available, label
+    window.wallpaper_device_combo.setCurrentIndex(
+        window.wallpaper_device_combo.findData("iphone-17-pro-max")
+    )
+    app.processEvents()
+    assert metrics.horizontalAdvance(combo.currentText()) <= available
+    window.close()
