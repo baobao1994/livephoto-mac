@@ -55,10 +55,13 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "numpy", "pytest", "PyInstaller"],
+    excludes=["tkinter", "numpy", "pytest", "PyInstaller", "imageio_ffmpeg"],
     noarchive=False,
     optimize=0,
 )
+# 已在 binaries 中单独放入 tools/ffmpeg，不再重复打包 imageio_ffmpeg 自带的 49MB 副本。
+a.binaries = [item for item in a.binaries if not item[0].startswith("imageio_ffmpeg/")]
+a.datas = [item for item in a.datas if not item[0].startswith("imageio_ffmpeg/")]
 pyz = PYZ(a.pure)
 
 exe = EXE(
