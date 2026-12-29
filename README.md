@@ -52,7 +52,13 @@
 
 > 界面截图使用演示视频《雨夜橘猫》（1080×1920 · 60fps）在 macOS 版界面实拍；可用 `示例/` 里的示例视频快速体验。
 
-## macOS 快速开始
+## 下载安装（macOS）
+
+不想配置 Python 环境，可直接到 [Releases](https://github.com/baobao1994/livephoto-mac/releases/latest) 下载 `LivePhoto-Mac-0.3.0-arm64.dmg`（Apple Silicon，macOS 11 及以上），打开后把「视频转 Live 图」拖进「应用程序」即可。
+
+> 安装包为本地临时（ad-hoc）签名、未做 Apple 公证：首次打开如提示“无法验证开发者”，请右键点按应用选择「打开」；如提示“已损坏”，可在终端执行 `xattr -dr com.apple.quarantine "/Applications/视频转 Live 图.app"` 后重试。
+
+## macOS 快速开始（源码运行）
 
 1. 双击 `一键安装.command`（用 Python 3.12 建虚拟环境并安装依赖）。
 2. 双击 `启动图形界面.command` 打开图形界面。

@@ -21,7 +21,15 @@ class PhotoImportError(RuntimeError):
 
 
 def helper_path() -> Path:
-    return Path(__file__).resolve().parents[1] / "macos" / HELPER_NAME
+    source = Path(__file__).resolve().parents[1] / "macos" / HELPER_NAME
+    if source.is_file():
+        return source
+    if getattr(sys, "frozen", False):
+        bundle_root = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        packaged = bundle_root / "photoimport" / HELPER_NAME
+        if packaged.is_file():
+            return packaged
+    return source
 
 
 def photos_import_supported() -> bool:
