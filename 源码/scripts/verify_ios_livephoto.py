@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """在 iOS 模拟器上验证 Apple Live Photo 成品。
 
 macOS 上的 ``PHLivePhoto`` 校验只能证明文件结构对不对，证明不了

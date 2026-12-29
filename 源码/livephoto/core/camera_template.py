@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # LIVE_PHOTO_INFO_KEYS_ATOM 数据取自 goLive（https://github.com/code-path/goLive），
-# 依 Apache-2.0 许可使用，版权归 goLive 贡献者；本文件其余代码 Copyright 2026 杨振。
+# 依 Apache-2.0 许可使用，版权归 goLive 贡献者；本文件其余代码 Copyright 2026 cavan。
 """真机实况照片的相机元数据模板。
 
 ``LIVE_PHOTO_INFO_KEYS_ATOM`` 取自开源项目 goLive 附带的真机实拍

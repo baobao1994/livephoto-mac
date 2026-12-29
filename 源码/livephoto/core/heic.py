@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """HEIC 文件的 EXIF 读取。
 
 HEIC 是 ISOBMFF 容器，EXIF 作为一个独立的 item 存放，靠 ``iinf`` 描述元数据、

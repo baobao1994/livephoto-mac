@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """锁屏动态壁纸档位。
 
 iOS 17 起支持把实况照片设为锁屏壁纸，唤醒时自动播一次动画。

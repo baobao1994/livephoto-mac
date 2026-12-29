@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """锁屏动态壁纸的机型档位表。
 
 每个档位给出目标机型的屏幕像素（编码宽高取偶，HEVC 4:2:0 需要偶数尺寸）

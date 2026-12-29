@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """源视频拍摄信息的采集、换算与写入。
 
 工具的目标不只是"生成一个能播放的文件"，而是"生成一张和真机拍摄一样

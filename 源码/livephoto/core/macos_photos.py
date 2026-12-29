@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """把生成好的 iPhone Live Photo 直接写入 macOS“照片”资料库。
 
 实现使用随包携带的 Swift/PhotoKit 小工具，不启动 Photos.app；

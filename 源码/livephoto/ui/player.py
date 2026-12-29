@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """内置视频预览播放器（不依赖 QtMultimedia）。
 
 PySide6 Essentials 版没有 QtMultimedia，这里用 ffmpeg 把片段解码成一张张

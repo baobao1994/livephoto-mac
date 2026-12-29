@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """锁屏动态壁纸档的测试。"""
 from __future__ import annotations
 

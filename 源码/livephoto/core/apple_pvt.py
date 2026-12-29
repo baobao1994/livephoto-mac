@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """Apple 配对资产（.pvt）交付。
 
 把静图与配对视频放进一个带 ``metadata.plist`` 的目录，就是 Apple「照片」

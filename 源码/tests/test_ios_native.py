@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """iOS 原生能力的测试：完整元数据、HEIC 静图、主照片位置。"""
 from __future__ import annotations
 

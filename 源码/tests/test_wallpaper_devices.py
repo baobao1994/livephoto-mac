@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """锁屏壁纸机型档位、60/120fps 配方与相关命令行入口的测试。"""
 from __future__ import annotations
 

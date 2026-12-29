@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """转换完成后的预览确认对话框。
 
 先看一眼封面和动态效果再决定要不要留下成品，比转完再去文件夹里翻要省事。

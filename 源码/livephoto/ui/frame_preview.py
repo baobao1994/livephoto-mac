@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """时间点帧预览：起点 / 封面 / 结束三帧胶片条。
 
 用户调「片段开始 / 片段时长 / 封面时刻」时，如果只能看时间数字，

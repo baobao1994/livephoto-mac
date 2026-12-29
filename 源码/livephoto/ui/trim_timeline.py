@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """剪辑时间尺：整段视频刻度 + 可拖动的片段两端手柄 + 可拖动的封面标记。
 
 只用一条尺替代旧版“深浅两条时间轴”：

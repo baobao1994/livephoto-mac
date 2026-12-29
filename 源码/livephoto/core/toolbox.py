@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """实况照片的提取、修复与元数据搬运。
 
 这些是把**已有**的实况照片处理好的工具，和生成器是两条不同的路：

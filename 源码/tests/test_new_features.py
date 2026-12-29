@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """配对资产包、硬件解码、体积上限与磁盘预检的回归测试。"""
 from __future__ import annotations
 

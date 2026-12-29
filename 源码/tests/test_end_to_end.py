@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """真实 FFmpeg 的端到端验证。
 
 这些用例不 mock 转码器：用 FFmpeg 现场生成小尺寸素材，再走完整的

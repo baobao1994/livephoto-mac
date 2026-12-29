@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """界面用矢量图标（对照设计稿重绘）。
 
 全部图标用 QPainter 在 24 栅格上现画，不依赖表情符号或外部图片资源：

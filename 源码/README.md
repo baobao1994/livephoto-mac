@@ -163,8 +163,8 @@ docs/           架构、兼容性与开发文档
 
 ## 作者与许可
 
-作者：**杨振**
+原作者：**杨振**；macOS 适配、iOS 生态扩展与界面重做：cavan。
 
-本项目采用 [Apache License 2.0](LICENSE)。允许使用、修改和商用，但再分发时必须遵守许可证并保留适用的版权、许可和 [NOTICE](NOTICE) 署名信息。
+本项目基于 [yangzhen-23/video-to-live-photo](https://github.com/yangzhen-23/video-to-live-photo) 修改而来，采用 [Apache License 2.0](LICENSE)。允许使用、修改和商用，但再分发时必须遵守许可证并保留适用的版权、许可和 [NOTICE](NOTICE) 署名信息。
 
 第三方组件及其许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。欢迎阅读 [贡献指南](CONTRIBUTING.md) 后提交改进。

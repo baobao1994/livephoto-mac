@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 杨振
+# Copyright 2026 cavan
 """界面基础控件：按设计稿自绘的小部件。
 
 QSS 很难把开关、分段按钮、主按钮、步骤条这类细节做到设计稿的质感，

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 杨振
+// Copyright 2026 cavan
 //
 // 把成对的 JPG + MOV 直接写入 macOS“照片”资料库，成为一张 Live Photo。
 // 使用 PhotoKit 的 add-only 权限，不启动 Photos.app，也不需要 AppleScript。
