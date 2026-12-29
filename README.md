@@ -16,6 +16,10 @@
   <img src="https://img.shields.io/badge/License-Apache--2.0-green" alt="Apache-2.0">
 </p>
 
+<p align="center">
+  <img src="源码/docs/assets/readme-hero.png" alt="视频转 Live 图：把一段视频变成 iPhone 实况照片、锁屏动态壁纸" width="100%">
+</p>
+
 ## 功能亮点
 
 - **Apple 实况照片**：输出标准配对资源（`.heic`/`.jpg` + `.mov`）与 `.pvt` 配对资产包，iPhone、iPad、Mac「照片」均可识别
@@ -25,6 +29,14 @@
 - **锁屏动态壁纸档**：按机型（26 档，覆盖 iPhone 13~18 全系 / Air / 17e / 16e / SE 3 与通用档）和刷新率（60/120fps）生成 10-bit HEVC Main 10 产物，逐字节对齐真机实拍 Live Photo 的元数据与时间轴
 - **长曝光照片**：把整段视频的光影累积成一张长曝光静图
 - **Mac「照片」直写**：生成后可通过 PhotoKit 直接写入照片资料库，无需手动拖入
+
+## 效果预览
+
+<p align="center">
+  <img src="源码/docs/assets/readme-lockscreen.gif" alt="锁屏动态壁纸档效果：iPhone 锁屏上的实况照片会动" width="340">
+</p>
+
+<p align="center">锁屏动态壁纸档预览：1080×1920 · 60fps（基于成片逐帧合成）</p>
 
 ## 界面预览
 
@@ -38,7 +50,7 @@
 | ![附加输出页：iPhone 锁屏动态壁纸、长曝光与 Mac 照片导入选项](源码/docs/assets/application-extras.png) |
 | 切到「附加输出」可开启 iPhone 锁屏动态壁纸（26 档机型 + 60/120fps）、长曝光照片、Mac「照片」自动导入与生成后预览 |
 
-> 截图使用 `示例/` 中的示例视频在 macOS 版界面录制。
+> 界面截图使用演示视频《雨夜橘猫》（1080×1920 · 60fps）在 macOS 版界面实拍；可用 `示例/` 里的示例视频快速体验。
 
 ## macOS 快速开始
 
