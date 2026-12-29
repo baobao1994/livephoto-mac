@@ -19,6 +19,19 @@ build_tools/
 Live图成品/
 verification/
 
+# Local-only working docs: keep on disk, never publish
+/使用说明.md
+/真机验证说明.md
+/自测报告-*.md
+/评估报告-*.md
+/iOS生态*.md
+
+# Personal media and local scratch: never publish
+/演示/
+/.workbuddy/
+/示例/IMG_*.MOV
+/示例/Ole_*.mov
+
 # Local configuration and logs
 .env
 .env.*
